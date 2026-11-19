@@ -20,7 +20,20 @@ mkdir -p "$SESSIONS_DIR"
 
 PAYLOAD="$(cat)"
 
-PARSED="$(printf '%s' "$PAYLOAD" | node -e '
+# Hooks run without nvm's shell setup, so `node` is often not on PATH. Fall
+# back to the newest nvm-installed version (or Homebrew) before giving up.
+NODE_BIN="$(command -v node 2>/dev/null || true)"
+if [ -z "$NODE_BIN" ]; then
+  for cand in "$HOME"/.nvm/versions/node/*/bin/node /opt/homebrew/bin/node /usr/local/bin/node; do
+    [ -x "$cand" ] && NODE_BIN="$cand"
+  done
+fi
+if [ -z "$NODE_BIN" ]; then
+  echo "clawd-companion.sh: node not found" >>"$LOG_FILE"
+  exit 0
+fi
+
+PARSED="$(printf '%s' "$PAYLOAD" | "$NODE_BIN" -e '
   let d = "";
   process.stdin.on("data", c => d += c);
   process.stdin.on("end", () => {

@@ -44,12 +44,17 @@ final class StateFileWatcher {
             queue: DispatchQueue.main
         )
         newSource.setEventHandler { [weak self, weak newSource] in
-            self?.readCurrentState()
             // Atomic writes (write-to-temp + rename) replace the inode we're
             // watching, so only reopen when the file was actually
             // renamed/deleted out from under us -- not on every plain write.
+            // Exactly one read per event either way: rewatch() does its own
+            // read after reopening, and every read counts as a distinct mood
+            // event (alerts, peeks, attention walks), so reading here too
+            // would fire all of those twice per hook write.
             if let flags = newSource?.data, flags.contains(.delete) || flags.contains(.rename) {
                 self?.rewatch()
+            } else {
+                self?.readCurrentState()
             }
         }
         // Capture this source's own fd by value so a stale reference from a
@@ -64,9 +69,9 @@ final class StateFileWatcher {
     private func rewatch() {
         source?.cancel()
         startWatching()
-        // The hook may have replaced the file again between the read that
-        // triggered this rewatch and the reopen above; the new watch only
-        // sees changes from now on, so re-read once to catch that write.
+        // Read only after reopening: a write landing between a read and the
+        // reopen would otherwise be missed, since the new watch only sees
+        // changes from the moment it was opened.
         readCurrentState()
     }
 

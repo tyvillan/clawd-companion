@@ -30,6 +30,25 @@ final class DockWalker {
     private var timer: Timer?
     private var cancellables = Set<AnyCancellable>()
 
+    /// The three kinds of walk share one timer, so starting a walk silently
+    /// kills whichever one was in flight. Each kind owns an in-flight flag on
+    /// CompanionState; tracking which kind is running lets animate() clear
+    /// the interrupted walk's flag instead of leaving it stuck true (a stuck
+    /// isHeadingHome blocked idle wander and sleep indefinitely).
+    private enum WalkKind { case wander, target, home }
+    private var inFlight: WalkKind?
+
+    /// True once Accessibility has produced real per-icon geometry. A later
+    /// transient AX read failure keeps that geometry instead of downgrading
+    /// to the estimated Tier 2 stops (which would also empty iconsByTitle and
+    /// make every named target unresolvable for that moment).
+    private var hasPreciseGeometry = false
+    private var lastRefresh: Date = .distantPast
+    /// Dock contents change while sessions run (apps open and quit, which
+    /// shifts every icon after them), so geometry is re-read before walks,
+    /// but no more often than this.
+    private static let refreshInterval: TimeInterval = 1.0
+
     /// Nudges the window's bottom edge down into the Dock icon's own top
     /// padding -- the AX-reported icon frame extends above where the icon
     /// glyph visually starts, which otherwise reads as a floating gap.
@@ -99,7 +118,13 @@ final class DockWalker {
         onFootToggle = nil
     }
 
+    private func refreshStopsIfStale() {
+        guard Date().timeIntervalSince(lastRefresh) >= Self.refreshInterval else { return }
+        refreshStops()
+    }
+
     private func refreshStops() {
+        lastRefresh = Date()
         // Tier 1: precise, from the Dock's own icon geometry via Accessibility.
         // Note this deliberately does NOT use CGWindowListCopyWindowInfo's
         // bounds for the Dock -- on this OS that API reports the Dock's
@@ -131,9 +156,13 @@ final class DockWalker {
                 for icon in icons where icon.title != nil {
                     iconsByTitle[icon.title!] = icon
                 }
+                hasPreciseGeometry = true
                 return
             }
         }
+
+        // A one-off AX hiccup after a good read: keep the last real geometry.
+        if hasPreciseGeometry { return }
 
         // Tier 2: no Accessibility -- estimate from the Dock's own size
         // preference rather than the unreliable window bounds.
@@ -165,17 +194,21 @@ final class DockWalker {
         // wandering only runs once nothing in particular is going on.
         guard settings.idleWanderEnabled,
               state.targetApp == nil, !state.isHeadingHome,
-              state.displayState == .walking, !stops.isEmpty
+              state.displayState == .walking
         else {
             scheduleNextMove()
             return
         }
-        let target = stops.randomElement() ?? position.x
-        state.isWandering = true
+        refreshStopsIfStale()
+        guard let target = stops.randomElement() else {
+            scheduleNextMove()
+            return
+        }
         animate(
             to: target,
+            kind: .wander,
             isStillValid: { [weak state] in state?.displayState == .walking },
-            onFinish: { [weak state] in state?.isWandering = false }
+            onFinish: {}
         )
     }
 
@@ -183,6 +216,9 @@ final class DockWalker {
     /// update -- Combine's removeDuplicates means repeated same-target tool
     /// calls, e.g. several Reads in a row, don't re-trigger a walk).
     private func handleTargetChange(_ target: TargetApp?) {
+        // Re-read first: the target app may have opened (or icons shifted)
+        // since this companion spawned.
+        if target != nil { refreshStopsIfStale() }
         // Walk-to-target turned off behaves exactly like an unresolvable
         // target: clear it so it can't block idle wander, and let the mood
         // animation play wherever he already is.
@@ -195,12 +231,11 @@ final class DockWalker {
             state.targetApp = nil
             return
         }
-        state.isTargetWalking = true
         animate(
             to: stopX,
+            kind: .target,
             isStillValid: { [weak state] in state?.targetApp != nil },
             onFinish: { [weak state] in
-                state?.isTargetWalking = false
                 // Release the target once arrived -- otherwise targetApp
                 // stays set indefinitely (nothing else clears it between
                 // tool calls of the same kind, and removeDuplicates means a
@@ -225,15 +260,14 @@ final class DockWalker {
             state.markHomeArrival()
             return
         }
-        guard state.targetApp == nil, let homeX = resolveHome() else { return }
-        state.isHeadingHome = true
+        guard state.targetApp == nil else { return }
+        refreshStopsIfStale()
+        guard let homeX = resolveHome() else { return }
         animate(
             to: homeX,
+            kind: .home,
             isStillValid: { [weak state] in state?.isVSCodeFocused == true },
-            onFinish: { [weak state] in
-                state?.isHeadingHome = false
-                state?.markHomeArrival()
-            }
+            onFinish: { [weak state] in state?.markHomeArrival() }
         )
     }
 
@@ -254,15 +288,14 @@ final class DockWalker {
     /// whenever that happens, permanently blocking every future attention
     /// walk -- worse than the rare double-animate it would have prevented.
     private func handleNeedsAttention() {
-        guard settings.walkHomeEnabled,
-              state.targetApp == nil,
-              let homeX = resolveHome()
-        else { return }
-        state.isHeadingHome = true
+        guard settings.walkHomeEnabled, state.targetApp == nil else { return }
+        refreshStopsIfStale()
+        guard let homeX = resolveHome() else { return }
         animate(
             to: homeX,
+            kind: .home,
             isStillValid: { [weak state] in state?.isHeadingHome == true },
-            onFinish: { [weak state] in state?.isHeadingHome = false }
+            onFinish: {}
         )
     }
 
@@ -300,12 +333,45 @@ final class DockWalker {
     /// those are meant to play out alongside whatever mood animation is
     /// active. `onFinish` runs once, whether the walk completes or aborts,
     /// for the caller to clear its own in-flight flag.
-    private func animate(to targetX: CGFloat, isStillValid: @escaping () -> Bool, onFinish: @escaping () -> Void) {
+    ///
+    /// `kind`'s in-flight flag is set here and cleared on completion, abort,
+    /// or when a newer walk interrupts this one. An interrupted walk's
+    /// `onFinish` does *not* run -- e.g. a target walk replaced by another
+    /// target walk must not clear the new targetApp.
+    private func setInFlightFlag(_ kind: WalkKind, _ value: Bool) {
+        switch kind {
+        case .wander: state.isWandering = value
+        case .target: state.isTargetWalking = value
+        case .home: state.isHeadingHome = value
+        }
+    }
+
+    private func animate(
+        to targetX: CGFloat,
+        kind: WalkKind,
+        isStillValid: @escaping () -> Bool,
+        onFinish: @escaping () -> Void
+    ) {
+        if let interrupted = inFlight {
+            setInFlightFlag(interrupted, false)
+        }
+        inFlight = kind
+        setInFlightFlag(kind, true)
+
+        let finish = { [weak self] in
+            guard let self else { return }
+            if self.inFlight == kind {
+                self.inFlight = nil
+                self.setInFlightFlag(kind, false)
+            }
+            onFinish()
+            self.scheduleNextMove()
+        }
+
         let startX = position.x
         let distance = targetX - startX
         guard abs(distance) > 1 else {
-            onFinish()
-            scheduleNextMove()
+            finish()
             return
         }
         // Clamped at both ends regardless of the configured speed, so a very
@@ -318,8 +384,7 @@ final class DockWalker {
             guard let self else { tick.invalidate(); return }
             guard isStillValid() else {
                 tick.invalidate()
-                onFinish()
-                self.scheduleNextMove()
+                finish()
                 return
             }
             let elapsed = Date().timeIntervalSince(startTime)
@@ -330,8 +395,7 @@ final class DockWalker {
             self.onFootToggle?()
             if t >= 1.0 {
                 tick.invalidate()
-                onFinish()
-                self.scheduleNextMove()
+                finish()
             }
         }
     }

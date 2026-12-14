@@ -65,6 +65,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if CommandLine.arguments.contains("--settings") {
             statusItemController.presentSettings()
+        } else {
+            // The hook writes a session file *before* launching the app, so a
+            // live session is visible within the first rescan. If none shows
+            // up shortly after launch, nothing will ever trigger the
+            // "last session ended" quit (hasSeenASession stays false), so
+            // exit rather than linger as an invisible process.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, !self.hasSeenASession, self.companions.isEmpty else { return }
+                NSApp.terminate(nil)
+            }
         }
     }
 

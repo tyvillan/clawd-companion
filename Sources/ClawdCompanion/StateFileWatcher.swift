@@ -14,12 +14,10 @@ final class StateFileWatcher {
         self.state = state
         self.onQuit = onQuit
 
-        let dir = (path as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: path) {
-            FileManager.default.createFile(atPath: path, contents: Data("{\"state\":\"idle\",\"target\":\"\"}".utf8))
-        }
-
+        // Deliberately does not create the file if it's missing: the hook owns
+        // session files (existence == session lifetime). Recreating one here
+        // after SessionEnd removed it would resurrect a pid-less phantom that
+        // SessionRegistry keeps alive for its whole grace period.
         startWatching()
         readCurrentState()
     }
@@ -66,6 +64,10 @@ final class StateFileWatcher {
     private func rewatch() {
         source?.cancel()
         startWatching()
+        // The hook may have replaced the file again between the read that
+        // triggered this rewatch and the reopen above; the new watch only
+        // sees changes from now on, so re-read once to catch that write.
+        readCurrentState()
     }
 
     private func readCurrentState() {

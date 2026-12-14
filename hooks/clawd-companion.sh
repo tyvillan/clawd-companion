@@ -24,8 +24,13 @@ PAYLOAD="$(cat)"
 # back to the newest nvm-installed version (or Homebrew) before giving up.
 NODE_BIN="$(command -v node 2>/dev/null || true)"
 if [ -z "$NODE_BIN" ]; then
-  for cand in "$HOME"/.nvm/versions/node/*/bin/node /opt/homebrew/bin/node /usr/local/bin/node; do
-    [ -x "$cand" ] && NODE_BIN="$cand"
+  # Highest installed nvm version (version sort, not alphabetical, so v24
+  # beats v8).
+  NODE_BIN="$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -V | tail -n 1 || true)"
+fi
+if [ -z "$NODE_BIN" ]; then
+  for cand in /opt/homebrew/bin/node /usr/local/bin/node; do
+    if [ -x "$cand" ]; then NODE_BIN="$cand"; break; fi
   done
 fi
 if [ -z "$NODE_BIN" ]; then
@@ -55,6 +60,9 @@ PERMISSION_MODE="$(printf '%s\n' "$PARSED" | sed -n '4p')"
 NOTIFICATION_TYPE="$(printf '%s\n' "$PARSED" | sed -n '5p')"
 AGENT_ID="$(printf '%s\n' "$PARSED" | sed -n '6p')"
 [ -z "$SESSION_ID" ] && SESSION_ID="unknown"
+# The id becomes part of file paths (including rm -rf targets), so keep it to
+# filename-safe characters. Real ids are UUIDs and pass through unchanged.
+SESSION_ID="${SESSION_ID//[^A-Za-z0-9_-]/_}"
 
 # The hook script's own parent process is the actual long-lived `claude` CLI
 # process for this session (confirmed via ps: PreToolUse's $PPID resolves

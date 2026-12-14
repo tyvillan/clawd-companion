@@ -109,6 +109,12 @@ final class CompanionState: ObservableObject {
         drowsyTimer = timer
     }
 
+    deinit {
+        // The run loop retains a scheduled timer, so without this it keeps
+        // firing (as a no-op) after its session's companion is gone.
+        drowsyTimer?.invalidate()
+    }
+
     private func evaluateDrowsy() {
         guard mood == .idle, let since = idleSince else { return }
         isDrowsy = Date().timeIntervalSince(since) > Self.drowsyThreshold

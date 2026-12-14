@@ -39,7 +39,12 @@ final class FullScreenWatcher {
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier
         else { return false }
 
+        // This runs on the main thread once a second; the default AX timeout
+        // is several seconds, so a hung frontmost app would freeze every
+        // companion's animation. Fail fast instead (treated as "not
+        // fullscreen", same as any other failed read).
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApp, 0.25)
         var windowRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &windowRef) != .success {
             guard AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &windowRef) == .success
@@ -48,6 +53,7 @@ final class FullScreenWatcher {
         guard let windowRef, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { return false }
         // swiftlint:disable:next force_cast
         let window = windowRef as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.25)
 
         var fullScreenRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullScreenRef) == .success,

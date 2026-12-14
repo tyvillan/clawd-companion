@@ -19,8 +19,15 @@ final class StateFileWatcher {
         // after SessionEnd removed it would resurrect a pid-less phantom that
         // SessionRegistry keeps alive for its whole grace period.
         startWatching()
-        readCurrentState()
+        readCurrentState(isInitialRead: true)
     }
+
+    /// How recent the file must be for the read made at spawn to count as a
+    /// live event. The hook writes the state *then* launches the app, so the
+    /// event that caused a launch is only a second or two old; anything older
+    /// is a replay of a past event (an app relaunch, or a companion
+    /// respawning for a session that's been running a while).
+    private static let freshInitialReadWindow: TimeInterval = 10
 
     /// Tears down the kqueue source and its file descriptor. Needed now
     /// that watchers come and go with sessions rather than living for the
@@ -75,12 +82,28 @@ final class StateFileWatcher {
         readCurrentState()
     }
 
-    private func readCurrentState() {
+    private func readCurrentState(isInitialRead: Bool = false) {
         guard let data = FileManager.default.contents(atPath: path),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let raw = obj["state"] as? String,
-              let mood = CompanionMood(rawValue: raw)
+              var mood = CompanionMood(rawValue: raw)
         else { return }
+
+        // A stale state replayed at spawn must not count as a new event:
+        // every moodEventID bump fires the completion/attention alerts, the
+        // fullscreen peek and the walk home, so relaunching the app re-alerted
+        // for every session's last finished turn. Celebrating/waving only
+        // revert to idle on a recorded event, so a stale one starts as idle
+        // instead of being stuck mid-animation forever.
+        var isReplay = false
+        if isInitialRead {
+            let mtime = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+            let age = mtime.map { Date().timeIntervalSince($0) } ?? 0
+            if age > Self.freshInitialReadWindow {
+                isReplay = true
+                if mood == .celebrating || mood == .waving { mood = .idle }
+            }
+        }
 
         let rawTarget = obj["target"] as? String
         let target = rawTarget.flatMap { TargetApp(rawValue: $0) }
@@ -102,11 +125,13 @@ final class StateFileWatcher {
                 self.state.isPlanning = planning
                 self.state.agentCount = agents
                 self.state.mood = mood
-                // Recorded last, and unconditionally -- mood/targetApp/
-                // isPlanning are now consistent, so anything waiting on a
-                // distinct occurrence (see CompanionState.moodEventID) can
-                // safely read them the moment this fires.
-                self.state.recordMoodEvent()
+                // Recorded last -- mood/targetApp/isPlanning are now
+                // consistent, so anything waiting on a distinct occurrence
+                // (see CompanionState.moodEventID) can safely read them the
+                // moment this fires. Skipped for a replayed stale state.
+                if !isReplay {
+                    self.state.recordMoodEvent()
+                }
             }
         }
     }

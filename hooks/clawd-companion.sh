@@ -203,6 +203,17 @@ case "$EVENT" in
       write_state "$(mood_for_tool "$TOOL_NAME")" "$(target_for_tool "$TOOL_NAME")"
     fi
     ;;
+  PostToolUse)
+    # A permission prompt's Notification arrives *after* that tool's
+    # PreToolUse, and approving it fires no hook of its own -- so without
+    # this, the needsAttention flash kept going through the approved tool's
+    # whole run, until the next tool or Stop. Only clears that case; every
+    # other mood is left alone so normal walks/animations are unaffected.
+    cur_file="$SESSIONS_DIR/$SESSION_ID.json"
+    if [ -f "$cur_file" ] && grep -q '"state":"needsAttention"' "$cur_file"; then
+      write_state "working"
+    fi
+    ;;
   Stop)
     # The main turn ended, but subagents (typically background ones) may
     # still be running -- Claude isn't actually done, so no completion

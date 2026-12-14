@@ -10,7 +10,7 @@ Clawd is a borderless, always-on-top `NSPanel` rendered with SwiftUI. A Claude C
 Claude Code tool call  (session_id: abc123)
         │
         ▼
- ~/.claude/hooks/clawd-companion.sh   (PreToolUse / Stop / SessionStart / Notification hooks)
+ ~/.claude/hooks/clawd-companion.sh   (PreToolUse / PostToolUse / Stop / SessionStart / Notification hooks)
         │  writes
         ▼
  ~/.claude/creature/sessions/abc123.json
@@ -201,5 +201,5 @@ Locally-built apps aren't quarantined, so this has no Gatekeeper prompt at all. 
 ### Then, either way
 
 1. Grant Accessibility permission when prompted (needed to read Dock icon positions and walk to them precisely).
-2. Copy this repo's `hooks/clawd-companion.sh` to `~/.claude/hooks/clawd-companion.sh` (`mkdir -p ~/.claude/hooks && cp hooks/clawd-companion.sh ~/.claude/hooks/ && chmod +x ~/.claude/hooks/clawd-companion.sh`), then wire it up in `~/.claude/settings.json` to fire on `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `Stop`, and `Notification`. It's a plain copy, not a symlink, deliberately — a hook that runs on every tool call shouldn't depend on this iCloud-synced repo being reachable at that instant (see the iCloud caveat in the parent `Projects/CLAUDE.md`). If you edit the hook, copy it over again afterward.
+2. Copy this repo's `hooks/clawd-companion.sh` to `~/.claude/hooks/clawd-companion.sh` (`mkdir -p ~/.claude/hooks && cp hooks/clawd-companion.sh ~/.claude/hooks/ && chmod +x ~/.claude/hooks/clawd-companion.sh`), then wire it up in `~/.claude/settings.json` to fire on `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `Notification`, `SubagentStart`, and `SubagentStop`. (`PostToolUse` ends the attention flash once an approved permission prompt's tool finishes; without it the flash runs until the next tool call or the end of the turn.) It's a plain copy, not a symlink, deliberately — a hook that runs on every tool call shouldn't depend on this iCloud-synced repo being reachable at that instant (see the iCloud caveat in the parent `Projects/CLAUDE.md`). If you edit the hook, copy it over again afterward.
 3. Launch the app — `open ClawdCompanion.app` (or `open build/ClawdCompanion.app` if you built it).

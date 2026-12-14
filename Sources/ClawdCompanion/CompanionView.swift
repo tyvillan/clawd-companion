@@ -533,7 +533,14 @@ struct CompanionView: View {
     }
 
     private func footOffset(toggle: Bool) -> Int {
-        if state.isHeadingHome || state.displayState == .walking {
+        // Gait only while actually moving. displayState is also .walking
+        // while standing still between wanders, and footToggle only flips
+        // during a walk, so a stationary Clawd used to freeze mid-stride --
+        // and the stride shift merges adjacent legs, showing 2 or 3 legs
+        // instead of 4.
+        let isMoving = state.isHeadingHome
+            || (state.displayState == .walking && (state.isWandering || state.isTargetWalking))
+        if isMoving {
             return state.footToggle ? 1 : -1
         }
         switch state.displayState {

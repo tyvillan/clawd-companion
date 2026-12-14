@@ -127,8 +127,8 @@ final class SessionRegistry {
     /// which makes the liveness probe come back "alive" forever and leaves
     /// a duplicate/phantom companion on screen indefinitely (the bug this
     /// guards against). So a pid that answers to signal 0 gets one more
-    /// check: `processName(pid:)` reads that pid's actual `comm` name via
-    /// `sysctl(KERN_PROC_PID)` and confirms it still looks like a `claude`
+    /// check: `looksLikeClaude(pid:)` confirms from its comm name,
+    /// executable path, or leading arguments that it's still a `claude`
     /// process. A pid that exists but is now some other program is exactly
     /// the recycled-pid case, so it's treated the same as a confirmed-dead
     /// pid rather than trusted.
@@ -154,7 +154,7 @@ final class SessionRegistry {
                 continue
             }
             let signalOK = kill(pid_t(pid), 0) == 0 || errno != ESRCH
-            if signalOK, let name = processName(pid: pid_t(pid)), !name.lowercased().contains("claude") {
+            if signalOK, looksLikeClaude(pid: pid_t(pid)) == false {
                 orphaned.insert(id)
             } else if signalOK {
                 alive.insert(id)
@@ -163,6 +163,70 @@ final class SessionRegistry {
             }
         }
         return (alive, orphaned)
+    }
+
+    /// Whether a live pid is plausibly a Claude Code process: true, false,
+    /// or nil when nothing about it could be read (treated as "can't
+    /// confirm", same as before -- never despawns on a lookup failure).
+    ///
+    /// The short `comm` name alone isn't enough: it's the *real* file's
+    /// name, not the symlink it was launched through. The VS Code
+    /// extension's binary is literally named `claude`, but the standalone
+    /// install runs `~/.local/bin/claude` -> `.../claude/versions/2.1.329`,
+    /// whose comm is "2.1.329" -- so every terminal session was pruned as a
+    /// recycled pid and never got a companion. The full executable path
+    /// covers that, and the leading arguments cover a script install
+    /// (`node .../claude-code/cli.js`, comm "node").
+    private static func looksLikeClaude(pid: pid_t) -> Bool? {
+        var readSomething = false
+        if let name = processName(pid: pid) {
+            readSomething = true
+            if name.lowercased().contains("claude") { return true }
+        }
+        if let path = executablePath(pid: pid) {
+            readSomething = true
+            if path.lowercased().contains("claude") { return true }
+        }
+        if let args = leadingArguments(pid: pid, count: 2) {
+            readSomething = true
+            if args.contains(where: { $0.lowercased().contains("claude") }) { return true }
+        }
+        return readSomething ? false : nil
+    }
+
+    /// The process's resolved executable path, via proc_pidpath(3).
+    private static func executablePath(pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    /// The first `count` argv entries, via sysctl(KERN_PROCARGS2). Only argv
+    /// is read, never the environment: a recycled pid that happens to be a
+    /// child of Claude Code inherits env vars mentioning it, which would
+    /// defeat the recycled-pid check.
+    private static func leadingArguments(pid: pid_t, count: Int) -> [String]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, u_int(mib.count), &buffer, &size, nil, 0) == 0,
+              size > MemoryLayout<Int32>.size
+        else { return nil }
+        // Layout: Int32 argc, the exec path, NUL padding, then argv strings.
+        let argc = Int(buffer.withUnsafeBytes { $0.load(as: Int32.self) })
+        var i = MemoryLayout<Int32>.size
+        while i < size, buffer[i] != 0 { i += 1 }
+        while i < size, buffer[i] == 0 { i += 1 }
+        var args: [String] = []
+        while args.count < min(argc, count), i < size {
+            let start = i
+            while i < size, buffer[i] != 0 { i += 1 }
+            args.append(String(decoding: buffer[start..<i], as: UTF8.self))
+            i += 1
+        }
+        return args
     }
 
     /// Looks up a running process's short name (`kinfo_proc.kp_proc.p_comm`,

@@ -147,7 +147,7 @@ Run more than one Claude Code session at a time and each gets its own Clawd, tin
 
 - **Scoped to its own session.** Each companion reads only its own `sessions/<session_id>.json`, so a tool call in one session animates that Clawd and no other. Two sessions can be hammering and planning side by side, independently.
 - **Shoulder to shoulder.** Companions are offset horizontally by slot, so when several converge on the same Dock icon they line up instead of stacking.
-- **Spawn and despawn.** `SessionStart` writes the file (spawn); `SessionEnd` removes it (despawn). A new session never changes the colors of the ones already there. Slots and colors are recycled, so ending the blue session hands blue to the next one that starts rather than marching down the palette. The app quits itself once the last session is gone (or, if Settings is open, when you close it).
+- **Spawn and despawn.** `SessionStart` writes the file (spawn); `SessionEnd` removes it (despawn). A new session never changes the colors of the ones already there. Slots and colors are recycled, so ending the blue session hands blue to the next one that starts rather than marching down the palette. `/clear` keeps the color too: the new session takes over the old one's slot. The app quits itself a few seconds after the last session is gone (or, if Settings is open, when you close it).
 
 Machine-wide things — VS Code focus, full-screen state, settings, the menu bar item — are shared and broadcast to every companion rather than tracked per session.
 

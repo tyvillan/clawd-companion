@@ -27,13 +27,18 @@ final class FullScreenWatcher {
     }
 
     private func evaluate() {
-        let value = Self.frontmostAppIsFullScreen()
-        guard value != isFullScreen else { return }
+        guard let value = frontmostAppIsFullScreen(), value != isFullScreen else { return }
         isFullScreen = value
         onChange(value)
     }
 
-    private static func frontmostAppIsFullScreen() -> Bool {
+    /// The app the last definite answer was about.
+    private var lastAnsweredPID: pid_t?
+
+    /// nil when the app was too busy to answer and it's the same one as last
+    /// time: a loading full-screen app used to read as "not fullscreen", which
+    /// popped Clawd up on top of it for a moment.
+    private func frontmostAppIsFullScreen() -> Bool? {
         guard AXIsProcessTrusted(),
               let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier
@@ -41,24 +46,29 @@ final class FullScreenWatcher {
 
         // This runs on the main thread once a second; the default AX timeout
         // is several seconds, so a hung frontmost app would freeze every
-        // companion's animation. Fail fast instead (treated as "not
-        // fullscreen", same as any other failed read).
+        // companion's animation. Fail fast instead.
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(axApp, 0.25)
-        var windowRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &windowRef) != .success {
-            guard AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &windowRef) == .success
-            else { return false }
+        // Either window counts: a dialog or panel opened over a full-screen
+        // window takes focus, but isn't full screen itself.
+        for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var windowRef: CFTypeRef?
+            var result = AXUIElementCopyAttributeValue(axApp, attribute as CFString, &windowRef)
+            if result == .success, let windowRef, CFGetTypeID(windowRef) == AXUIElementGetTypeID() {
+                // swiftlint:disable:next force_cast
+                let window = windowRef as! AXUIElement
+                AXUIElementSetMessagingTimeout(window, 0.25)
+                var fullScreenRef: CFTypeRef?
+                result = AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullScreenRef)
+                if result == .success, fullScreenRef as? Bool == true {
+                    lastAnsweredPID = app.processIdentifier
+                    return true
+                }
+            }
+            // Timed out. Don't ask again this round; it would only stall us longer.
+            if result == .cannotComplete { return app.processIdentifier == lastAnsweredPID ? nil : false }
         }
-        guard let windowRef, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { return false }
-        // swiftlint:disable:next force_cast
-        let window = windowRef as! AXUIElement
-        AXUIElementSetMessagingTimeout(window, 0.25)
-
-        var fullScreenRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullScreenRef) == .success,
-              let isFullScreen = fullScreenRef as? Bool
-        else { return false }
-        return isFullScreen
+        lastAnsweredPID = app.processIdentifier
+        return false
     }
 }

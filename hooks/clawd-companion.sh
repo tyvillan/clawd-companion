@@ -8,6 +8,9 @@
 # duplicate or missed event can't drift the count out of sync — and pushes
 # mood changes by writing a small state file the app watches for.
 set -euo pipefail
+# A mascot must never get in Claude Code's way: any failure below would show
+# up there as a hook error, and exit status 2 would even block the tool call.
+trap 'exit 0' EXIT
 
 CREATURE_DIR="$HOME/.claude/creature"
 SESSIONS_DIR="$CREATURE_DIR/sessions"
@@ -105,15 +108,16 @@ AGENTS_DIR="$CREATURE_DIR/agents/$SESSION_ID"
 count_agents() {
   [ -d "$AGENTS_DIR" ] || { echo 0; return; }
   find "$AGENTS_DIR" -type f -mmin +120 -delete 2>/dev/null || true
-  find "$AGENTS_DIR" -type f 2>/dev/null | wc -l | tr -d ' '
+  # A parallel run may remove the directory at any point (Stop, Interrupt).
+  { find "$AGENTS_DIR" -type f 2>/dev/null || true; } | wc -l | tr -d ' '
 }
 # Marks AGENT_ID as running. The built-in web-fetch agent is skipped: Claude
 # Code doesn't run our SubagentStop for it, so its marker would never go away
 # and every later Stop would look like work was still going on.
 mark_agent() {
   if [ -n "$AGENT_ID" ] && [ "$AGENT_TYPE" != "web-fetch" ]; then
-    mkdir -p "$AGENTS_DIR"
-    : > "$AGENTS_DIR/${AGENT_ID//[^A-Za-z0-9_-]/_}"
+    mkdir -p "$AGENTS_DIR" 2>/dev/null || true
+    { : > "$AGENTS_DIR/${AGENT_ID//[^A-Za-z0-9_-]/_}"; } 2>/dev/null || true
   fi
 }
 AGENT_COUNT="$(count_agents)"
@@ -169,8 +173,8 @@ write_state() {
 refresh_for_agent_change() {
   local file="$SESSIONS_DIR/$SESSION_ID.json" cur="idle" tgt=""
   if [ -f "$file" ]; then
-    cur="$(sed -n 's/.*"state":"\([^"]*\)".*/\1/p' "$file")"
-    tgt="$(sed -n 's/.*"target":"\([^"]*\)".*/\1/p' "$file")"
+    cur="$(sed -n 's/.*"state":"\([^"]*\)".*/\1/p' "$file" 2>/dev/null || true)"
+    tgt="$(sed -n 's/.*"target":"\([^"]*\)".*/\1/p' "$file" 2>/dev/null || true)"
   fi
   case "$cur" in
     needsAttention)
@@ -201,7 +205,7 @@ case "$EVENT" in
     # Compaction also fires SessionStart, usually mid-turn: that's the same
     # session carrying on, so keep its mood and its running subagents.
     if [ "$START_SOURCE" != "compact" ] || [ ! -f "$SESSIONS_DIR/$SESSION_ID.json" ]; then
-      rm -rf "$AGENTS_DIR"
+      rm -rf "$AGENTS_DIR" 2>/dev/null || true
       AGENT_COUNT=0
       PLANNING="false"
       [ "$PERMISSION_MODE" = "plan" ] && PLANNING="true"
@@ -213,7 +217,7 @@ case "$EVENT" in
     # quits itself once the last one is gone, so there's no separate
     # "everyone out" signal to send.
     rm -f "$SESSIONS_DIR/$SESSION_ID.json" "$SESSIONS_DIR/.$SESSION_ID."*tmp
-    rm -rf "$AGENTS_DIR"
+    rm -rf "$AGENTS_DIR" 2>/dev/null || true
     ;;
   SubagentStart)
     mark_agent
@@ -275,7 +279,7 @@ case "$EVENT" in
     # agent that was killed fires no SubagentStop, and its leftover marker
     # would otherwise block every celebration for two hours.
     if [ "$BACKGROUND_AGENTS" = "0" ]; then
-      rm -rf "$AGENTS_DIR"
+      rm -rf "$AGENTS_DIR" 2>/dev/null || true
       AGENT_COUNT=0
     fi
     if [ "$AGENT_COUNT" -gt 0 ]; then
@@ -288,7 +292,7 @@ case "$EVENT" in
     # Esc also kills the agents the turn was waiting on, without a
     # SubagentStop for them. Any that do live on (background ones) are marked
     # again by their next tool call.
-    rm -rf "$AGENTS_DIR"
+    rm -rf "$AGENTS_DIR" 2>/dev/null || true
     AGENT_COUNT=0
     write_state "idle"
     ;;

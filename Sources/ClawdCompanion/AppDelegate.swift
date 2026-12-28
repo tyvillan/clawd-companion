@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// directory at launch (the hook may not have written yet) doesn't read
     /// as "every session ended" and quit immediately.
     private var hasSeenASession = false
+    private var settleWork: DispatchWorkItem?
 
     private static let sessionsDirectory =
         ("~/.claude/creature/sessions" as NSString).expandingTildeInPath
@@ -88,11 +89,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hasSeenASession = true
             spawnCompanion(for: id)
         }
-        // Re-pack slots so ending an earlier session closes the gap instead
-        // of leaving a hole (and stranding its color unused).
-        repackSlots()
+        if !removed.isEmpty { settleAfterRemoval() }
+    }
 
-        if hasSeenASession { quitIfNothingLeft() }
+    /// `/clear` and `/resume` end one session and start another a moment
+    /// later. Closing the gap at once recolored every other companion, and
+    /// quitting at once left the new session with no app: the hook still saw
+    /// the old process exiting, so it didn't launch another. Waiting lets the
+    /// replacement take over the free slot; if none came, close the gap (so
+    /// its color isn't stranded unused) or quit.
+    private static let replacementGracePeriod: TimeInterval = 3
+
+    private func settleAfterRemoval() {
+        settleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.repackSlots()
+            self?.quitIfNothingLeft()
+        }
+        settleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.replacementGracePeriod, execute: work)
     }
 
     private func spawnCompanion(for sessionID: String) {
@@ -138,8 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// exits once nothing is left.
     private func handleQuitRequest(from sessionID: String) {
         companions.removeValue(forKey: sessionID)?.close()
-        repackSlots()
-        quitIfNothingLeft()
+        settleAfterRemoval()
     }
 
     /// Exits once the last companion is gone, but not while Settings is open:

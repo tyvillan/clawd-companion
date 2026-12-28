@@ -101,7 +101,8 @@ struct CompanionView: View {
     private var moodBeat: Double {
         // In transit with nothing else animating: a quick beat so the
         // blink in eyeStyle is brief rather than a half-second eye close.
-        if state.mood == .idle, state.isTargetWalking || state.isHeadingHome { return 0.12 }
+        if state.displayState == .walking,
+           state.isWandering || state.isTargetWalking || state.isHeadingHome { return 0.12 }
         switch state.displayState {
         case .active(.typing): return 0.15
         // Slower than typing -- reads as a swing-and-strike beat rather

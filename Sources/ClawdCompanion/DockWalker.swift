@@ -316,8 +316,11 @@ final class DockWalker {
         animate(
             to: stopX,
             kind: .target,
-            isStillValid: { [weak state] in state?.targetApp != nil },
+            isStillValid: { [weak state] in state?.targetApp == target },
             onFinish: { [weak state] _ in
+                // A newer target is already set and about to get its own
+                // walk; clearing it here would drop that walk.
+                guard state?.targetApp == target else { return }
                 // Release the target once arrived -- otherwise targetApp
                 // stays set indefinitely (nothing else clears it between
                 // tool calls of the same kind, and removeDuplicates means a

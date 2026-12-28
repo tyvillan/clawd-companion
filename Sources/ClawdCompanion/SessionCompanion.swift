@@ -194,20 +194,25 @@ final class SessionCompanion {
         let hiddenY = screen.frame.minY - windowSize.height - 4
         let peekY = screen.frame.minY + 12
 
-        panel.setFrameOrigin(NSPoint(x: x, y: hiddenY))
+        // Animated with setFrame, not setFrameOrigin: the window animator
+        // doesn't support the latter, and it silently never moved the window,
+        // so the peek stayed below the screen edge for its whole duration.
+        let hiddenFrame = NSRect(origin: NSPoint(x: x, y: hiddenY), size: windowSize)
+        let peekFrame = NSRect(origin: NSPoint(x: x, y: peekY), size: windowSize)
+        panel.setFrame(hiddenFrame, display: false)
         panel.alphaValue = 1
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.4
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().setFrameOrigin(NSPoint(x: x, y: peekY))
+            panel.animator().setFrame(peekFrame, display: true)
         }, completionHandler: { [weak self] in
             guard let self else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + self.settings.peekDuration) {
                 NSAnimationContext.runAnimationGroup({ ctx in
                     ctx.duration = 0.4
                     ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                    self.panel.animator().setFrameOrigin(NSPoint(x: x, y: hiddenY))
+                    self.panel.animator().setFrame(hiddenFrame, display: true)
                 }, completionHandler: {
                     self.isPeeking = false
                     self.panel.alphaValue = self.state.isAnyAppFullScreen ? 0 : 1

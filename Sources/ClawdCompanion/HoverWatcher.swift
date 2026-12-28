@@ -1,6 +1,6 @@
 import AppKit
 
-// Polls the global mouse position against the companion window's frame.
+// Polls the global mouse position against Clawd's body on screen.
 // SwiftUI's built-in .onHover relies on an NSTrackingArea that's only active
 // while our app is the frontmost/active app -- an LSUIElement accessory app
 // (see AppDelegate) never becomes that, so it silently never fires here.
@@ -9,12 +9,12 @@ import AppKit
 // reliable alternative.
 final class HoverWatcher {
     private let state: CompanionState
-    private weak var panel: NSPanel?
+    private let bodyFrame: () -> NSRect?
     private var timer: Timer?
 
-    init(state: CompanionState, panel: NSPanel) {
+    init(state: CompanionState, bodyFrame: @escaping () -> NSRect?) {
         self.state = state
-        self.panel = panel
+        self.bodyFrame = bodyFrame
         let t = Timer.scheduledTimer(withTimeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
             self?.poll()
         }
@@ -36,8 +36,8 @@ final class HoverWatcher {
     }
 
     private func poll() {
-        guard let panel else { return }
-        let hovering = panel.frame.contains(NSEvent.mouseLocation)
+        guard let frame = bodyFrame() else { return }
+        let hovering = frame.contains(NSEvent.mouseLocation)
         if hovering != state.isHovering {
             state.isHovering = hovering
         }

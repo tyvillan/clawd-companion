@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItemController = StatusItemController(settings: settings, alerter: alerter)
         statusItemController.install()
         statusItemController.attachContextMenu { [weak self] in
-            self?.companions.values.map(\.panel) ?? []
+            self?.companions.values.filter { $0.panel.alphaValue > 0 }.map(\.bodyFrame) ?? []
         }
 
         focusWatcher = FocusWatcher { [weak self] focused in

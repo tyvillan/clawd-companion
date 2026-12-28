@@ -124,7 +124,10 @@ target_for_tool() {
 # directory, and a partially-written file would otherwise be read as
 # malformed JSON and dropped.
 write_state() {
-  local tmp="$SESSIONS_DIR/.$SESSION_ID.tmp"
+  # Unique per run ($$): parallel tool calls fire several hooks for the same
+  # session at once, and with a shared temp name one run's mv took the file
+  # out from under another's, failing that hook and dropping its update.
+  local tmp="$SESSIONS_DIR/.$SESSION_ID.$$.tmp"
   printf '{"state":"%s","target":"%s","planning":%s,"agents":%s,"pid":%s}' "$1" "${2:-}" "$PLANNING" "$AGENT_COUNT" "$SESSION_PID" > "$tmp"
   mv -f "$tmp" "$SESSIONS_DIR/$SESSION_ID.json"
 }
@@ -168,7 +171,7 @@ case "$EVENT" in
     # Removing the file despawns just this session's companion. The app
     # quits itself once the last one is gone, so there's no separate
     # "everyone out" signal to send.
-    rm -f "$SESSIONS_DIR/$SESSION_ID.json" "$SESSIONS_DIR/.$SESSION_ID.tmp"
+    rm -f "$SESSIONS_DIR/$SESSION_ID.json" "$SESSIONS_DIR/.$SESSION_ID."*tmp
     rm -rf "$AGENTS_DIR"
     ;;
   SubagentStart)

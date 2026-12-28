@@ -72,6 +72,14 @@ struct CompanionView: View {
         )
     }
 
+    /// The part of a window frame Clawd's body occupies (bottom center). The
+    /// rest is transparent headroom for hops, Z's and props, which mustn't
+    /// react to the mouse as if it were him.
+    static func bodyRect(inWindow frame: NSRect, pixelSize: CGFloat) -> NSRect {
+        let sprite = spriteSize(pixelSize: pixelSize)
+        return NSRect(x: frame.midX - sprite.width / 2, y: frame.minY, width: sprite.width, height: sprite.height)
+    }
+
     private var spriteSize: CGSize { Self.spriteSize(pixelSize: pixelSize) }
     private var bounceAmplitude: CGFloat { Self.bounceAmplitude(pixelSize: pixelSize) }
     private var totalSize: CGSize { Self.windowSize(pixelSize: pixelSize) }
@@ -80,14 +88,18 @@ struct CompanionView: View {
     /// the view has to redraw fast enough for that to look smooth, whatever
     /// the current mood's own (often much slower) beat is.
     private var tickInterval: Double {
-        state.agentCount > 0 ? min(moodTickInterval, 0.1) : moodTickInterval
+        state.agentCount > 0 ? min(moodBeat, 0.1) : moodBeat
     }
 
-    private var moodTickInterval: Double {
-        // A named-target walk, or walking home after a VS Code refocus,
-        // always paces the legs regardless of which mood is animating in
-        // place -- it reads as "hustling over there."
-        if state.isTargetWalking || state.isHeadingHome { return 0.12 }
+    /// How long one beat of the current mood's animation lasts. Beats are
+    /// counted from this, not from tickInterval: redrawing faster for the
+    /// orbiting helpers must not also speed up the mood (thinking pulsed 5x
+    /// too fast and the hammer swung 3x too fast while agents ran). Legs are
+    /// paced separately, by DockWalker's footToggle.
+    private var moodBeat: Double {
+        // In transit with nothing else animating: a quick beat so the
+        // blink in eyeStyle is brief rather than a half-second eye close.
+        if state.mood == .idle, state.isTargetWalking || state.isHeadingHome { return 0.12 }
         switch state.displayState {
         case .active(.typing): return 0.15
         // Slower than typing -- reads as a swing-and-strike beat rather
@@ -123,7 +135,7 @@ struct CompanionView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: tickInterval)) { context in
             let now = fixedDate ?? context.date
-            let tick = Int(now.timeIntervalSinceReferenceDate / tickInterval)
+            let tick = Int(now.timeIntervalSinceReferenceDate / moodBeat)
             let toggle = tick % 2 == 0
 
             ZStack {
@@ -133,8 +145,13 @@ struct CompanionView: View {
                     bodyColor: displayColor(toggle: toggle)
                 )
                     .offset(y: bounceOffset(toggle: toggle, date: now))
-                    .rotationEffect(.degrees(leanDegrees(toggle: toggle)))
-                    .scaleEffect(pulseScale(toggle: toggle))
+                    // Anchored at the feet: the window ends exactly there,
+                    // so leaning or growing about the center pushed them past
+                    // its bottom edge and cut them off. The lift covers the
+                    // outer foot, which a lean still swings downward.
+                    .rotationEffect(.degrees(leanDegrees(toggle: toggle)), anchor: .bottom)
+                    .offset(y: -leanLift(toggle: toggle))
+                    .scaleEffect(pulseScale(toggle: toggle), anchor: .bottom)
 
                 if state.displayState == .sleeping {
                     sleepZOverlay(date: now)
@@ -306,8 +323,9 @@ struct CompanionView: View {
     /// the whole swing arcs up-and-out then down on the outboard side,
     /// rather than the raised pose tipping back over his own body/face the
     /// way a negative angle did.
-    private static let hammerRaisedDegrees = 75.0
-    private static let hammerStruckDegrees = 15.0
+    /// Degrees from upright, so the *larger* angle is the struck pose.
+    private static let hammerRaisedDegrees = 15.0
+    private static let hammerStruckDegrees = 75.0
     /// Fraction of the sprite's width the grip point sits out from center --
     /// lines up with the arm/ear nub's own tip (which spans the sprite's
     /// full width), so the hand reads as attached to the arm rather than
@@ -315,12 +333,12 @@ struct CompanionView: View {
     private static let hammerGripFraction: CGFloat = 0.46
 
     /// Half-width, from the sprite's own horizontal center, that the
-    /// hammer's raised pose reaches on its offset side -- same purpose as
-    /// blueprintHalfExtent, sized from the wider (raised) angle since that's
+    /// hammer's struck pose reaches on its offset side -- same purpose as
+    /// blueprintHalfExtent, sized from the wider (struck) angle since that's
     /// the pose that reaches furthest out.
     private static func hammerHalfExtent(pixelSize: CGFloat) -> CGFloat {
         let totalHeight = pixelSize * (hammerHeadHeight + hammerHandleHeight)
-        let angle = hammerRaisedDegrees * .pi / 180
+        let angle = hammerStruckDegrees * .pi / 180
         let reach = totalHeight * sin(angle) + (pixelSize * hammerHeadWidth / 2) * cos(angle)
         return spriteSize(pixelSize: pixelSize).width * hammerGripFraction + reach
     }
@@ -522,6 +540,9 @@ struct CompanionView: View {
             )
             gc.fill(Path(bar), with: .color(MascotSprite.eyeColor))
         case .lookLeft, .lookRight:
+            // Same as .closed: fill the cell first, or the part the smaller
+            // pupil doesn't cover is a see-through hole.
+            gc.fill(Path(rect), with: .color(bodyColor))
             let inset = rect.width * 0.35
             let pupilX = style == .lookLeft ? rect.minX : rect.minX + inset
             let pupil = CGRect(
@@ -538,8 +559,11 @@ struct CompanionView: View {
         // during a walk, so a stationary Clawd used to freeze mid-stride --
         // and the stride shift merges adjacent legs, showing 2 or 3 legs
         // instead of 4.
-        let isMoving = state.isHeadingHome
-            || (state.displayState == .walking && (state.isWandering || state.isTargetWalking))
+        // Target walks happen during active moods (that's what sets a
+        // target), so they count whatever the mood -- otherwise he slides
+        // across the Dock on planted legs.
+        let isMoving = state.isHeadingHome || state.isTargetWalking
+            || (state.displayState == .walking && state.isWandering)
         if isMoving {
             return state.footToggle ? 1 : -1
         }
@@ -617,6 +641,12 @@ struct CompanionView: View {
         default:
             return 0
         }
+    }
+
+    /// How far a lean about the bottom center drops the outermost foot.
+    private func leanLift(toggle: Bool) -> CGFloat {
+        let legHalfSpan = pixelSize * 3.5 // legs span columns 3...9
+        return legHalfSpan * CGFloat(sin(abs(leanDegrees(toggle: toggle)) * .pi / 180))
     }
 
     private func pulseScale(toggle: Bool) -> CGFloat {

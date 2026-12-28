@@ -11,8 +11,8 @@ final class StatusItemController {
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     /// Resolved lazily on each click rather than captured once -- companions
-    /// come and go with sessions, so a stored panel list would go stale.
-    private var panelProvider: () -> [NSPanel] = { [] }
+    /// come and go with sessions, so a stored list would go stale.
+    private var bodyFrameProvider: () -> [NSRect] = { [] }
     private var eventMonitors: [Any] = []
 
     init(settings: Settings, alerter: CompletionAlerter) {
@@ -54,8 +54,8 @@ final class StatusItemController {
     /// the panel a real contextMenu: monitors observe without changing how
     /// the panel handles mouse events at all, so this can't regress
     /// click-through to the Dock icons underneath him.
-    func attachContextMenu(panels: @escaping () -> [NSPanel]) {
-        panelProvider = panels
+    func attachContextMenu(bodyFrames: @escaping () -> [NSRect]) {
+        bodyFrameProvider = bodyFrames
         // Local covers the case where the click is delivered to us; global
         // covers it being delivered to whatever is underneath. Only one of
         // the two fires for any given click.
@@ -73,7 +73,7 @@ final class StatusItemController {
     @discardableResult
     private func showContextMenuIfOverClawd() -> Bool {
         let location = NSEvent.mouseLocation
-        let hit = panelProvider().contains { $0.alphaValue > 0 && $0.frame.contains(location) }
+        let hit = bodyFrameProvider().contains { $0.contains(location) }
         guard hit else { return false }
         buildMenu().popUp(positioning: nil, at: location, in: nil)
         return true

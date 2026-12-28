@@ -60,6 +60,12 @@ final class DockWalker {
         self.settings = settings
         state.$targetApp
             .removeDuplicates()
+            // Deferred on purpose: @Published notifies *before* storing the
+            // new value, so clearing targetApp from inside this sink (icon
+            // not in the Dock, or already standing at it) was immediately
+            // overwritten by the assignment still in progress. The target
+            // then stayed set forever, blocking wander and both walks home.
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] target in
                 self?.handleTargetChange(target)
             }
@@ -216,6 +222,9 @@ final class DockWalker {
     /// update -- Combine's removeDuplicates means repeated same-target tool
     /// calls, e.g. several Reads in a row, don't re-trigger a walk).
     private func handleTargetChange(_ target: TargetApp?) {
+        // Delivery is deferred, so a newer change may already have landed;
+        // that one gets its own call.
+        guard state.targetApp == target else { return }
         // Re-read first: the target app may have opened (or icons shifted)
         // since this companion spawned.
         if target != nil { refreshStopsIfStale() }
@@ -379,6 +388,11 @@ final class DockWalker {
         // crawl.
         let duration = min(2.5, max(0.35, abs(distance) / max(1, settings.walkSpeed)))
         let startTime = Date()
+        // Position updates at 30Hz, but legs flipping that fast are just a
+        // flicker -- step at a readable pace, brisker when he has somewhere
+        // to be.
+        let strideInterval = kind == .wander ? 0.18 : 0.12
+        var strides = 0
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] tick in
             guard let self else { tick.invalidate(); return }
@@ -392,7 +406,10 @@ final class DockWalker {
             let eased = t * (2 - t)
             self.position = CGPoint(x: startX + distance * eased, y: self.topY)
             self.onPositionChange?(self.position)
-            self.onFootToggle?()
+            if Int(elapsed / strideInterval) >= strides {
+                strides += 1
+                self.onFootToggle?()
+            }
             if t >= 1.0 {
                 tick.invalidate()
                 finish()

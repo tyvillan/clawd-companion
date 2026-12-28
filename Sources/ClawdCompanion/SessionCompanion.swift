@@ -81,7 +81,7 @@ final class SessionCompanion {
         panel = newPanel
         hosting = hostingView
 
-        hoverWatcher = HoverWatcher(state: state, panel: newPanel)
+        hoverWatcher = HoverWatcher(state: state) { [weak self] in self?.bodyFrame }
 
         walker.onPositionChange = { [weak self] point in
             self?.moveWindow(to: point)
@@ -128,6 +128,9 @@ final class SessionCompanion {
         let raw = (tileSize * 0.5) / CGFloat(MascotSprite.cols)
         return min(5, max(2, raw)) * scale
     }
+
+    /// Where Clawd himself is on screen, without the window's headroom.
+    var bodyFrame: NSRect { CompanionView.bodyRect(inWindow: panel.frame, pixelSize: pixelSize) }
 
     func applyScale(_ scale: Double) {
         pixelSize = Self.pixelSize(forMeasuredTileSize: walker.measuredTileSize, scale: scale)

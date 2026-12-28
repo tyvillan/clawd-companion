@@ -1,25 +1,30 @@
 import AppKit
 
-// Tracks whether VS Code is the frontmost application, purely via public
+// Tracks which application is frontmost, purely via public
 // NSWorkspace notifications -- no special permission needed.
 final class FocusWatcher {
+    struct Front {
+        let pid: pid_t?
+        let isVSCode: Bool
+    }
+
     private static let vsCodeBundleIDs: Set<String> = [
         "com.microsoft.VSCode",
         "com.microsoft.VSCodeInsiders",
         "com.vscodium",
     ]
 
-    /// Focus is machine-wide, not per-session, so this broadcasts to every
-    /// live companion rather than owning one state.
-    private let onChange: (Bool) -> Void
+    /// Broadcast to every live companion; each compares it with the app its
+    /// own session runs in.
+    private let onChange: (Front) -> Void
     private var observer: NSObjectProtocol?
 
-    private(set) var isFocused: Bool
+    private(set) var front: Front
 
-    init(onChange: @escaping (Bool) -> Void) {
+    init(onChange: @escaping (Front) -> Void) {
         self.onChange = onChange
-        isFocused = Self.isVSCode(NSWorkspace.shared.frontmostApplication)
-        onChange(isFocused)
+        front = Self.front(NSWorkspace.shared.frontmostApplication)
+        onChange(front)
 
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -28,11 +33,11 @@ final class FocusWatcher {
         ) { [weak self] notification in
             guard let self else { return }
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            // Opening his own Settings isn't leaving VS Code: it used to set
+            // Opening his own Settings isn't leaving the editor: it used to set
             // every idle companion hopping for attention.
             if app?.processIdentifier == ProcessInfo.processInfo.processIdentifier { return }
-            self.isFocused = Self.isVSCode(app)
-            self.onChange(self.isFocused)
+            self.front = Self.front(app)
+            self.onChange(self.front)
         }
     }
 
@@ -42,7 +47,11 @@ final class FocusWatcher {
         }
     }
 
-    private static func isVSCode(_ app: NSRunningApplication?) -> Bool {
+    private static func front(_ app: NSRunningApplication?) -> Front {
+        Front(pid: app?.processIdentifier, isVSCode: isVSCode(app))
+    }
+
+    static func isVSCode(_ app: NSRunningApplication?) -> Bool {
         guard let bundleID = app?.bundleIdentifier else { return false }
         return vsCodeBundleIDs.contains(bundleID)
     }

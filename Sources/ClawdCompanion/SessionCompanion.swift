@@ -32,6 +32,8 @@ final class SessionCompanion {
     private var pixelSize: CGFloat
     private var isPeeking = false
 
+    private var front: FocusWatcher.Front?
+
     /// Invoked when this session's state file reports it should go away.
     var onQuitRequested: (() -> Void)?
 
@@ -100,6 +102,16 @@ final class SessionCompanion {
             self?.onQuitRequested?()
         }
 
+        // A resumed session can come back in a different app, so follow the pid.
+        state.$sessionPID
+            .removeDuplicates()
+            .sink { [weak self] pid in
+                guard let self, let pid else { return }
+                self.state.host = pid > 0 ? SessionHost.find(sessionPID: pid) : nil
+                self.updateFocus(sessionPID: pid)
+            }
+            .store(in: &cancellables)
+
         // Keyed on moodEventID, not mood itself: two distinct occurrences of
         // the same mood (e.g. a permission prompt notification followed by
         // an idle-waiting-on-you one, both "needsAttention") must each fire
@@ -121,6 +133,25 @@ final class SessionCompanion {
                 }
             }
             .store(in: &cancellables)
+    }
+
+    func frontmostAppChanged(_ front: FocusWatcher.Front) {
+        self.front = front
+        updateFocus(sessionPID: state.sessionPID)
+    }
+
+    /// Whether the user is looking at the app this session runs in. It used to
+    /// be VS Code for everyone, so a terminal session's Clawd hopped for
+    /// attention endlessly, even with that terminal in front.
+    private func updateFocus(sessionPID: pid_t?) {
+        guard let front, let sessionPID else { return }
+        if let host = state.host {
+            state.isHostFocused = front.pid == host.pid || (host.isVSCode && front.isVSCode)
+        } else {
+            // No app to go back to (tmux, say), so nothing to nag about. A
+            // file without a pid predates this and keeps assuming VS Code.
+            state.isHostFocused = sessionPID > 0 || front.isVSCode
+        }
     }
 
     /// ~50% of a real Dock icon's size (nudged up from 40% per request --

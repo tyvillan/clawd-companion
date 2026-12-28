@@ -93,7 +93,7 @@ final class DockWalker {
             .sink { [weak self] _ in self?.resettle() }
             .store(in: &cancellables)
 
-        state.$isVSCodeFocused
+        state.$isHostFocused
             .removeDuplicates()
             .dropFirst() // ignore the initial seed value at launch
             .sink { [weak self] focused in
@@ -229,6 +229,19 @@ final class DockWalker {
             // Using the wrong height here silently mis-places the window
             // whenever focus is on a secondary display.
             let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
+            if let screen = Self.sideDockScreen(icons, primaryHeight: primaryHeight) {
+                // Nothing to stand on along a Dock at the side of the screen
+                // (he hung in the air beside its top icon), so he lives along
+                // the bottom edge instead.
+                topY = screen.minY
+                unconfirmedTopY = nil
+                stops = Array(stride(from: screen.minX + 80, through: screen.maxX - 80, by: 80))
+                iconsByTitle = [:]
+                measuredTileSize = icons.map(\.size).reduce(0, +) / CGFloat(icons.count)
+                if !hasPreciseGeometry { gainedPreciseGeometry = true }
+                hasPreciseGeometry = true
+                return
+            }
             let quartzTop = icons.map(\.quartzY).min() ?? 0
             let candidateTopY = primaryHeight - quartzTop - Self.verticalSeatOffset
             let dockX = icons[icons.count / 2].centerX
@@ -245,6 +258,11 @@ final class DockWalker {
                 } else {
                     unconfirmedTopY = (candidateTopY, read)
                 }
+            } else if Self.dockAutoHides() {
+                // Tucked away until the mouse comes by: stand on the screen's
+                // own edge rather than float where the Dock would be.
+                topY = NSScreen.screens.first?.frame.minY ?? 0
+                unconfirmedTopY = nil
             } else if !hasPreciseGeometry {
                 // The Dock is hidden just past the screen edge (auto-hide, or
                 // the screen is locked). Only the height is unusable: icon
@@ -280,6 +298,18 @@ final class DockWalker {
             topY = screen.minY + 70
             stops = Array(stride(from: screen.minX + 40, to: screen.maxX - 40, by: 80))
         }
+    }
+
+    /// The display with a Dock on its left or right side; nil for one along the
+    /// bottom. Icons in a column share an x and spread over y.
+    private static func sideDockScreen(_ icons: [IconGeometry], primaryHeight: CGFloat) -> CGRect? {
+        let xs = icons.map(\.centerX), ys = icons.map(\.quartzY)
+        guard let left = xs.min(), let right = xs.max(), let top = ys.min(), let bottom = ys.max(),
+              bottom - top > right - left
+        else { return nil }
+        let middle = CGPoint(x: (left + right) / 2, y: primaryHeight - (top + bottom) / 2)
+        let screens = NSScreen.screens.map(\.frame)
+        return screens.first { $0.contains(middle) } ?? screens.first
     }
 
     /// Any display counts, not just the primary: a Dock on a display that sits
@@ -389,7 +419,7 @@ final class DockWalker {
         animate(
             to: homeX,
             kind: .home,
-            isStillValid: { [weak state] in state?.isVSCodeFocused == true },
+            isStillValid: { [weak state] in state?.isHostFocused == true },
             // Only a completed walk counts: leaving VS Code again partway
             // used to mark him home and put him to sleep mid-Dock.
             onFinish: { [weak state] arrived in if arrived { state?.markHomeArrival() } }
@@ -444,7 +474,9 @@ final class DockWalker {
     private static let vsCodeTitles = ["Visual Studio Code", "Code", "Visual Studio Code - Insiders", "VSCodium"]
 
     private func resolveHome() -> CGFloat? {
-        for title in Self.vsCodeTitles {
+        let host = state.host
+        let titles = (host?.dockTitles ?? []) + (host?.isVSCode ?? true ? Self.vsCodeTitles : [])
+        for title in titles {
             if let icon = iconsByTitle[title] { return icon.centerX }
         }
         return nil
@@ -614,9 +646,16 @@ final class DockWalker {
     /// Read in-process: this runs every few seconds while Accessibility isn't
     /// granted, and used to start a `defaults` process each time and wait for it.
     private static func dockTileSize() -> CGFloat? {
+        dockPreference("tilesize").map { CGFloat($0.doubleValue) }
+    }
+
+    private static func dockAutoHides() -> Bool {
+        dockPreference("autohide")?.boolValue ?? false
+    }
+
+    private static func dockPreference(_ key: String) -> NSNumber? {
         let dock = "com.apple.dock" as CFString
         CFPreferencesAppSynchronize(dock)
-        guard let value = CFPreferencesCopyAppValue("tilesize" as CFString, dock) as? NSNumber else { return nil }
-        return CGFloat(value.doubleValue)
+        return CFPreferencesCopyAppValue(key as CFString, dock) as? NSNumber
     }
 }

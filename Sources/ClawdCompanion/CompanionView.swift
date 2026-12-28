@@ -67,8 +67,10 @@ struct CompanionView: View {
         let propHalfExtent = max(blueprintHalfExtent(pixelSize: pixelSize), hammerHalfExtent(pixelSize: pixelSize))
         let widthHeadroom = max(0, propHalfExtent * 2 - sprite.width) * 1.3
         return CGSize(
-            width: sprite.width + widthHeadroom,
-            height: sprite.height + max(jumpHeadroom, sleepHeadroom)
+            // Whole points: AppKit otherwise rounds the window up after it was
+            // placed, which pushed its bottom edge (his feet) a point down.
+            width: (sprite.width + widthHeadroom).rounded(.up),
+            height: (sprite.height + max(jumpHeadroom, sleepHeadroom)).rounded(.up)
         )
     }
 

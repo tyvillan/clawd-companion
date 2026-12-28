@@ -110,6 +110,7 @@ final class StateFileWatcher {
         let target = rawTarget.flatMap { TargetApp(rawValue: $0) }
         let planning = obj["planning"] as? Bool ?? false
         let agents = obj["agents"] as? Int ?? 0
+        let pid = pid_t(exactly: obj["pid"] as? Int ?? 0) ?? 0
         // The hook repeats the last event's id when only the overlays changed
         // (an agent started or finished): show that, but don't sound the same
         // alert or start the same walk again. No id counts as a new event.
@@ -128,6 +129,7 @@ final class StateFileWatcher {
                 // would otherwise see this write's *old* targetApp for the
                 // rest of this block -- they're all part of the same state
                 // update and should already agree by the time mood fires.
+                self.state.sessionPID = pid
                 if isNewEvent { self.state.targetApp = target }
                 self.state.isPlanning = planning
                 self.state.agentCount = agents

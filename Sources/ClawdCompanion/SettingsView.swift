@@ -35,7 +35,7 @@ struct SettingsView: View {
                 }
                 Toggle("Wander between Dock icons when idle", isOn: $settings.idleWanderEnabled)
                 Toggle("Walk to the app a tool is using", isOn: $settings.walkToTargetEnabled)
-                Toggle("Walk home when VS Code regains focus", isOn: $settings.walkHomeEnabled)
+                Toggle("Walk home when the session's app regains focus", isOn: $settings.walkHomeEnabled)
             }
 
             Section("Full-screen peek") {

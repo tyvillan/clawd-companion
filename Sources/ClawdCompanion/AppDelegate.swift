@@ -42,8 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusItemController.onSettingsClosed = { [weak self] in self?.quitIfNothingLeft() }
 
-        focusWatcher = FocusWatcher { [weak self] focused in
-            self?.companions.values.forEach { $0.state.isVSCodeFocused = focused }
+        focusWatcher = FocusWatcher { [weak self] front in
+            self?.companions.values.forEach { $0.frontmostAppChanged(front) }
         }
         fullScreenWatcher = FullScreenWatcher { [weak self] isFullScreen in
             guard let self else { return }
@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Seed the machine-wide state the watchers already know about --
         // a companion spawning mid-session would otherwise start out
         // assuming focused and not-fullscreen until the next change.
-        companion.state.isVSCodeFocused = focusWatcher.isFocused
+        companion.frontmostAppChanged(focusWatcher.front)
         companion.state.isAnyAppFullScreen = fullScreenWatcher.isFullScreen
         companion.setFullScreenHidden(fullScreenWatcher.isFullScreen)
         companion.onQuitRequested = { [weak self] in

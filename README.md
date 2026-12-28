@@ -28,14 +28,14 @@ There's one file per session and the file's existence *is* that session's lifeti
 `displayState` is the single source of truth for what's on screen. Roughly:
 
 - **Any real activity** (a mood other than idle) always wins — typing, thinking, etc. play in place regardless of anything else.
-- **Idle + VS Code unfocused, not yet acknowledged** → jump for attention. Refocusing acknowledges it — losing focus again just resumes idle wander/sleep instead of nagging every single time. New activity re-arms the nag.
+- **Idle + the session's app (VS Code, or the terminal it runs in) unfocused, not yet acknowledged** → jump for attention. Refocusing acknowledges it — losing focus again just resumes idle wander/sleep instead of nagging every single time. New activity re-arms the nag.
 - **Idle + mid-transit** (walking to a target, walking home, or idly wandering) → keep walking until he actually arrives. Sleep never interrupts a walk in progress.
 - **Idle + arrived + been idle 45s+** → sleeping.
 - Otherwise → idle wander around the Dock.
 - **Subagents**: while any subagent is running (counted from `SubagentStart`/`SubagentStop` hooks), tiny Clawds circle above him, one per agent (max 4), layered on whatever else he's doing. If the main turn ends while agents are still running, the "Finished responding" alert is held back (he stays in a `delegating` pose) until the follow-up turn finishes.
 - **Creating an artifact**: the `Artifact` tool shows him painting strokes onto a small canvas with a brush.
 - **Plan mode**: whenever Claude Code's permission mode is `"plan"`, a held blueprint is layered on top of whatever's already showing — independent of the rules above, since plan mode can span many tool calls and moods.
-- **Needs your input**: a permission prompt (or Claude idle waiting on you) flashes him white and walks him back to the VS Code icon, regardless of focus — this is the one case that overrides an in-progress walk rather than waiting for it to finish.
+- **Needs your input**: a permission prompt (or Claude idle waiting on you) flashes him white and walks him back to the icon of the app the session runs in, regardless of focus — this is the one case that overrides an in-progress walk rather than waiting for it to finish.
 
 ## Stages & animations
 
@@ -103,13 +103,13 @@ Plays once at the start of a session (`SessionStart`) — a side-to-side lean li
 
 ### Jumping (need your attention)
 
-If VS Code loses focus while Claude is otherwise idle, Clawd hops in place near the Dock to nag you back.
+If the app the session runs in (VS Code, Terminal, iTerm, ...) loses focus while Claude is otherwise idle, Clawd hops in place near the Dock to nag you back.
 
 ![Jumping](docs/gifs/jumping.gif)
 
 ### Needs your input
 
-A permission prompt, or Claude idle waiting on you (the `Notification` hook), flashes him white with a hard scale pulse and walks him straight back to the VS Code icon — regardless of focus, and pre-empting whatever else he was doing. Also fires the completion notification/sound (see [Settings](#settings)) with its own message, so you'll hear about it even if you're not looking at the Dock at all.
+A permission prompt, or Claude idle waiting on you (the `Notification` hook), flashes him white with a hard scale pulse and walks him straight back to that app's icon — regardless of focus, and pre-empting whatever else he was doing. Also fires the completion notification/sound (see [Settings](#settings)) with its own message, so you'll hear about it even if you're not looking at the Dock at all.
 
 ![Needs your input](docs/gifs/needs_attention.gif)
 
@@ -129,7 +129,7 @@ File tools walk him to Finder, browser tools walk him to Chrome/Safari, shell to
 
 ### Coming home
 
-When VS Code regains focus after being away, Clawd stops whatever he's doing and walks back to sit above the VS Code Dock icon — arriving already sleepy, since the time away counts against the idle clock.
+When the session's app regains focus after being away, Clawd stops whatever he's doing and walks back to sit above its Dock icon — arriving already sleepy, since the time away counts against the idle clock.
 
 ![Coming home](docs/gifs/home_arrival.gif)
 
@@ -149,7 +149,7 @@ Run more than one Claude Code session at a time and each gets its own Clawd, tin
 - **Shoulder to shoulder.** Companions are offset horizontally by slot, so when several converge on the same Dock icon they line up instead of stacking.
 - **Spawn and despawn.** `SessionStart` writes the file (spawn); `SessionEnd` removes it (despawn). A new session never changes the colors of the ones already there. Slots and colors are recycled, so ending the blue session hands blue to the next one that starts rather than marching down the palette. `/clear` keeps the color too: the new session takes over the old one's slot. The app quits itself a few seconds after the last session is gone (or, if Settings is open, when you close it).
 
-Machine-wide things — VS Code focus, full-screen state, settings, the menu bar item — are shared and broadcast to every companion rather than tracked per session.
+Machine-wide things — which app is in front, full-screen state, settings, the menu bar item — are shared and broadcast to every companion rather than tracked per session.
 
 ## Settings
 
@@ -163,7 +163,7 @@ Clawd puts a small mascot glyph in the menu bar; click it for **Settings…** or
 | **Walk speed** | Points per second while walking. Trip duration is still clamped at both ends. |
 | **Wander when idle** | Turns off the random ambling between Dock icons. |
 | **Walk to the app a tool is using** | Turns off Finder/Terminal/browser targeting; moods play in place instead. |
-| **Walk home on refocus** | Turns off the walk back to VS Code. He still arrives sleepy — the idle clock is unaffected. |
+| **Walk home on refocus** | Turns off the walk back to the session's app. He still arrives sleepy — the idle clock is unaffected. |
 | **Full-screen peek** | Toggle, plus how long he holds at the top of the peek. |
 | **Alerts** | Optionally play a system sound (with a preview button) and/or post a notification, for both a finished response and a prompt needing your input. Both off by default. The notification permission is requested when you switch it on — and again at launch if it's already on — and the row tells you if macOS is blocking them. |
 
@@ -172,6 +172,7 @@ Preferences live in `UserDefaults` under `com.tyvillan.clawdcompanion`.
 ## Also worth knowing
 
 - **Full-screen apps**: Clawd hides completely while any other app is in real macOS fullscreen, and briefly peeks up from the bottom edge of the screen to signal a completed response before sinking back out of view.
+- **Dock position**: with the Dock on the left or right he walks along the bottom of the screen instead, and with an auto-hiding Dock he stands on the screen's bottom edge until it appears.
 - **Sizing**: he's sized relative to your actual Dock's measured tile size (not a fixed constant), so he scales sensibly across displays and Dock size settings.
 - **Signing**: `build.sh` signs with a stable local "Apple Development" identity rather than an ad-hoc signature, so the Accessibility permission grant survives rebuilds.
 

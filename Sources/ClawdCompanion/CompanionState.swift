@@ -52,10 +52,16 @@ final class CompanionState: ObservableObject {
     /// Like isPlanning, a visual overlay (orbiting mini Clawds) on top of
     /// whatever mood is animating, not a mood of its own.
     @Published var agentCount: Int = 0
-    @Published var isVSCodeFocused: Bool = true {
+    /// Process id of the session itself, from its state file; 0 if the file
+    /// has none (an older hook), nil until it has been read.
+    @Published var sessionPID: pid_t?
+    /// The app this session runs in. nil if there isn't one to be found.
+    var host: SessionHost?
+    /// Whether the app this session runs in is frontmost.
+    @Published var isHostFocused: Bool = true {
         didSet {
-            guard isVSCodeFocused != oldValue else { return }
-            if isVSCodeFocused {
+            guard isHostFocused != oldValue else { return }
+            if isHostFocused {
                 // Regaining focus acknowledges whatever jump-for-attention
                 // nag was playing -- don't jump again on the next unfocus
                 // unless new activity (above) gives a fresh reason to.
@@ -130,7 +136,7 @@ final class CompanionState: ObservableObject {
     }
 
     /// What should actually be displayed/animated right now. Walking only
-    /// happens when nothing else is going on; if VS Code is unfocused and
+    /// happens when nothing else is going on; if the session's app is unfocused and
     /// that hasn't been acknowledged yet, jump for attention instead. Long
     /// uninterrupted idling naps in place rather than wandering. Any real
     /// activity (non-idle mood) always wins, regardless of focus -- the
@@ -140,7 +146,7 @@ final class CompanionState: ObservableObject {
     /// than nagging on every single tab-away.
     var displayState: DisplayState {
         guard mood == .idle else { return .active(mood) }
-        if !isVSCodeFocused && !hasAcknowledgedAttention { return .jumping }
+        if !isHostFocused && !hasAcknowledgedAttention { return .jumping }
         // Any of the three ways he can be mid-transit (idle wander, walking
         // home after a refocus, walking to a named target) has to keep
         // reporting .walking regardless of isDrowsy -- otherwise the sleep

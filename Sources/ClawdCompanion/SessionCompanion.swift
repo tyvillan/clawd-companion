@@ -44,7 +44,7 @@ final class SessionCompanion {
         self.alerter = alerter
 
         let walker = DockWalker(state: state, settings: settings)
-        walker.requestAccessibilityIfNeeded()
+        DockWalker.requestAccessibilityIfNeeded()
         walker.primeGeometry() // measures the real Dock before we size the window
         self.walker = walker
 
@@ -107,7 +107,7 @@ final class SessionCompanion {
             .removeDuplicates()
             .sink { [weak self] pid in
                 guard let self, let pid else { return }
-                self.state.host = pid > 0 ? SessionHost.find(sessionPID: pid) : nil
+                self.state.host = pid > 0 ? SessionHost.find(sessionPID: pid, bundleID: self.state.hostBundleID) : nil
                 self.updateFocus(sessionPID: pid)
             }
             .store(in: &cancellables)
@@ -146,9 +146,9 @@ final class SessionCompanion {
     private func updateFocus(sessionPID: pid_t?) {
         guard let front, let sessionPID else { return }
         if let host = state.host {
-            state.isHostFocused = front.pid == host.pid || (host.isVSCode && front.isVSCode)
+            state.isHostFocused = host.isFrontmost(front)
         } else {
-            // No app to go back to (tmux, say), so nothing to nag about. A
+            // No app to go back to, so nothing to nag about. A
             // file without a pid predates this and keeps assuming VS Code.
             state.isHostFocused = sessionPID > 0 || front.isVSCode
         }

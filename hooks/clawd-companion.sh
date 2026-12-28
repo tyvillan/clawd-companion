@@ -88,6 +88,11 @@ SESSION_ID="${SESSION_ID//[^A-Za-z0-9_-]/_}"
 # genuinely in progress, instead of trusting the file's mere existence
 # forever.
 SESSION_PID="$PPID"
+# Bundle id of the app the session was started from (macOS hands it down to
+# child processes). Only needed where that app isn't an ancestor of the session,
+# such as iTerm and tmux.
+HOST_APP="${__CFBundleIdentifier:-}"
+HOST_APP="${HOST_APP//[^A-Za-z0-9._-]/}"
 
 # permission_mode isn't tied to a specific tool, so this reflects whether
 # we're *currently* in plan mode regardless of which tool (if any) is running
@@ -188,7 +193,7 @@ write_state() {
   if [ "${3:-false}" = "true" ]; then
     event="$(sed -n 's/.*"event":"\([^"]*\)".*/\1/p' "$SESSIONS_DIR/$SESSION_ID.json" 2>/dev/null || true)"
   fi
-  printf '{"state":"%s","target":"%s","planning":%s,"agents":%s,"event":"%s","pid":%s}' "$1" "${2:-}" "$PLANNING" "$AGENT_COUNT" "${event:-$$-$RANDOM}" "$SESSION_PID" > "$tmp"
+  printf '{"state":"%s","target":"%s","planning":%s,"agents":%s,"event":"%s","host":"%s","pid":%s}' "$1" "${2:-}" "$PLANNING" "$AGENT_COUNT" "${event:-$$-$RANDOM}" "$HOST_APP" "$SESSION_PID" > "$tmp"
   mv -f "$tmp" "$SESSIONS_DIR/$SESSION_ID.json"
 }
 
@@ -223,11 +228,11 @@ launch_app_if_needed() {
   if pgrep -x ClawdCompanion >/dev/null 2>&1; then return 0; fi
   # Never fail the hook over this: Claude Code shows that as an error.
   if [ -x "$APP_BIN" ]; then
-    open -g "$APP_BUNDLE" >>"$LOG_FILE" 2>&1 || true
+    open -g "$APP_BUNDLE" --args --from-hook >>"$LOG_FILE" 2>&1 || true
   elif [ "$EVENT" = "SessionStart" ] || [ "$EVENT" = "UserPromptSubmit" ]; then
     # A downloaded copy, or a clone kept elsewhere: let macOS find it. Not on
     # every tool call, since there may be no copy at all.
-    open -g -b com.tyvillan.clawdcompanion >/dev/null 2>&1 || true
+    open -g -b com.tyvillan.clawdcompanion --args --from-hook >/dev/null 2>&1 || true
   fi
 }
 

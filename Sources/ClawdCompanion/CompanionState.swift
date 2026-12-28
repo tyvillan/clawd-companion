@@ -55,6 +55,9 @@ final class CompanionState: ObservableObject {
     /// Process id of the session itself, from its state file; 0 if the file
     /// has none (an older hook), nil until it has been read.
     @Published var sessionPID: pid_t?
+    /// Bundle id of the app the session was started from, if the hook knew it.
+    /// Set before sessionPID, whose subscriber uses it.
+    var hostBundleID: String?
     /// The app this session runs in. nil if there isn't one to be found.
     var host: SessionHost?
     /// Whether the app this session runs in is frontmost.

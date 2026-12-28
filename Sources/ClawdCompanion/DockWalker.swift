@@ -119,9 +119,9 @@ final class DockWalker {
     /// system's dialog up again.
     private static var hasRequestedAccessibility = false
 
-    func requestAccessibilityIfNeeded() {
-        guard !Self.hasRequestedAccessibility else { return }
-        Self.hasRequestedAccessibility = true
+    static func requestAccessibilityIfNeeded() {
+        guard !hasRequestedAccessibility else { return }
+        hasRequestedAccessibility = true
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
@@ -459,7 +459,7 @@ final class DockWalker {
         case .finder:
             return iconsByTitle["Finder"]?.centerX
         case .terminal:
-            return iconsByTitle["Terminal"]?.centerX
+            return iconsByTitle["Terminal"]?.centerX ?? resolveHostTerminal()
         case .browser:
             let runningBrowserNames = Set(
                 NSWorkspace.shared.runningApplications.compactMap(\.localizedName)
@@ -471,11 +471,17 @@ final class DockWalker {
         }
     }
 
+    /// Someone working in iTerm, Ghostty and so on rarely has Terminal open.
+    private func resolveHostTerminal() -> CGFloat? {
+        guard let host = state.host, !host.isVSCode else { return nil }
+        return resolveHome()
+    }
+
     private static let vsCodeTitles = ["Visual Studio Code", "Code", "Visual Studio Code - Insiders", "VSCodium"]
 
     private func resolveHome() -> CGFloat? {
         let host = state.host
-        let titles = (host?.dockTitles ?? []) + (host?.isVSCode ?? true ? Self.vsCodeTitles : [])
+        let titles = (host?.dockTitles ?? []) + (host?.isVSCode ?? (state.sessionPID == 0) ? Self.vsCodeTitles : [])
         for title in titles {
             if let icon = iconsByTitle[title] { return icon.centerX }
         }

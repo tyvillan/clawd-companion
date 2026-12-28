@@ -25,7 +25,7 @@ Source layout (`Sources/ClawdCompanion/`):
 - `CompanionView.swift` — SwiftUI rendering: sprite grid drawing, all animations (walk, jump, sleep Z's, hammer, blueprint, attention flash, etc.).
 - `MascotSprite.swift` — the pixel-grid sprite definition and body-color source (also feeds `tools/make_icon.py`).
 - `DockWalker.swift` — resolves Dock icon positions via the Accessibility API and drives walk animations/targets.
-- `SessionHost.swift` — finds the app a session runs in from its pid's ancestors; that app is "home" and decides `isHostFocused`.
+- `SessionHost.swift` — finds the app a session runs in from its pid's ancestors, or failing that the bundle id the hook records as `"host"`; that app is "home" and decides `isHostFocused`.
 - `FocusWatcher.swift`, `FullScreenWatcher.swift`, `HoverWatcher.swift` — polling-based observers (frontmost app, fullscreen state, mouse-over-companion) used because this is an `LSUIElement` accessory app, so several normal AppKit/SwiftUI event paths (e.g. `.onHover`) don't fire.
 - `CompletionAlerter.swift` — system notification/sound alerts; owns notification-permission request/state.
 - `Settings.swift` / `SettingsView.swift` — `UserDefaults`-backed settings model and its UI, under the `com.tyvillan.clawdcompanion` domain.

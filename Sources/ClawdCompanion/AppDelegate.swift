@@ -74,10 +74,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // live session is visible within the first rescan. If none shows
             // up shortly after launch, nothing will ever trigger the
             // "last session ended" quit (hasSeenASession stays false), so
-            // exit rather than linger as an invisible process.
+            // exit rather than linger as an invisible process. Opened by hand
+            // (the README's first step), that looked like a broken app and
+            // never got as far as asking for Accessibility: show Settings.
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                 guard let self, !self.hasSeenASession, self.companions.isEmpty else { return }
-                NSApp.terminate(nil)
+                if CommandLine.arguments.contains("--from-hook") {
+                    NSApp.terminate(nil)
+                } else {
+                    self.statusItemController.presentSettings()
+                    DockWalker.requestAccessibilityIfNeeded()
+                }
             }
         }
     }

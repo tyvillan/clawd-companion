@@ -5,6 +5,7 @@ import AppKit
 final class FocusWatcher {
     struct Front {
         let pid: pid_t?
+        let bundleID: String?
         let isVSCode: Bool
     }
 
@@ -48,7 +49,7 @@ final class FocusWatcher {
     }
 
     private static func front(_ app: NSRunningApplication?) -> Front {
-        Front(pid: app?.processIdentifier, isVSCode: isVSCode(app))
+        Front(pid: app?.processIdentifier, bundleID: app?.bundleIdentifier, isVSCode: isVSCode(app))
     }
 
     static func isVSCode(_ app: NSRunningApplication?) -> Bool {

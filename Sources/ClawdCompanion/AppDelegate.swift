@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// as "every session ended" and quit immediately.
     private var hasSeenASession = false
     private var settleWork: DispatchWorkItem?
+    private let launchedAt = Date()
 
     private static let sessionsDirectory =
         ("~/.claude/creature/sessions" as NSString).expandingTildeInPath
@@ -79,6 +80,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             }
         }
+    }
+
+    /// Opening the app again while it runs only sends this: the second launch
+    /// never happens, so its `--settings` argument is lost. Ignored just after
+    /// launch, when two hooks firing at once may both try to start him.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if Date().timeIntervalSince(launchedAt) > 5 { statusItemController.presentSettings() }
+        return false
     }
 
     private func applySessionChanges(added: [String], removed: [String]) {

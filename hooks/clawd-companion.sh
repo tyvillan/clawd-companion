@@ -122,6 +122,25 @@ mark_agent() {
 }
 AGENT_COUNT="$(count_agents)"
 
+# Who is waiting on the user: one marker per asker, "main" or an agent id. An
+# agent working alongside must not end the flash for somebody else's prompt.
+# Known for questions and plans from PreToolUse, and for permission prompts
+# from PermissionRequest (if that's registered). With no marker, anything that
+# happens next ends the flash.
+ASKING_DIR="$CREATURE_DIR/asking/$SESSION_ID"
+ASKER="${AGENT_ID//[^A-Za-z0-9_-]/_}"
+ASKER="${ASKER:-main}"
+mark_asking() {
+  mkdir -p "$ASKING_DIR" 2>/dev/null || true
+  { : > "$ASKING_DIR/$ASKER"; } 2>/dev/null || true
+}
+done_asking() { rm -f "$ASKING_DIR/$ASKER" 2>/dev/null || true; }
+is_flashing() { grep -qs '"state":"needsAttention"' "$SESSIONS_DIR/$SESSION_ID.json"; }
+# True while a prompt from someone other than this event's sender is showing.
+other_prompt_waiting() {
+  is_flashing && [ -n "$(ls -A "$ASKING_DIR" 2>/dev/null || true)" ]
+}
+
 # Maps a tool name to the mood it should show while that tool runs.
 mood_for_tool() {
   case "$1" in
@@ -158,9 +177,15 @@ write_state() {
   # session at once, and with a shared temp name one run's mv took the file
   # out from under another's, failing that hook and dropping its update.
   local tmp="$SESSIONS_DIR/.$SESSION_ID.$$.tmp"
-  # "quiet": the app updates what it shows but doesn't treat this write as a
-  # new event, so nothing alerts again.
-  printf '{"state":"%s","target":"%s","planning":%s,"agents":%s,"quiet":%s,"pid":%s}' "$1" "${2:-}" "$PLANNING" "$AGENT_COUNT" "${3:-false}" "$SESSION_PID" > "$tmp"
+  # "event" names what happened. A quiet write (third argument) repeats the
+  # last one: the app then updates what it shows without alerting or walking
+  # again. An id rather than a flag, because the app only sees the latest
+  # write: a flag set right after a real event used to hide that event.
+  local event=""
+  if [ "${3:-false}" = "true" ]; then
+    event="$(sed -n 's/.*"event":"\([^"]*\)".*/\1/p' "$SESSIONS_DIR/$SESSION_ID.json" 2>/dev/null || true)"
+  fi
+  printf '{"state":"%s","target":"%s","planning":%s,"agents":%s,"event":"%s","pid":%s}' "$1" "${2:-}" "$PLANNING" "$AGENT_COUNT" "${event:-$$-$RANDOM}" "$SESSION_PID" > "$tmp"
   mv -f "$tmp" "$SESSIONS_DIR/$SESSION_ID.json"
 }
 
@@ -183,10 +208,11 @@ refresh_for_agent_change() {
       ;;
     celebrating|waving|idle|delegating|"")
       if [ "$AGENT_COUNT" -gt 0 ]; then cur="delegating"; else cur="idle"; fi
-      tgt=""
+      write_state "$cur"
+      return
       ;;
   esac
-  write_state "$cur" "$tgt"
+  write_state "$cur" "$tgt" true
 }
 
 launch_app_if_needed() {
@@ -206,6 +232,7 @@ case "$EVENT" in
     # session carrying on, so keep its mood and its running subagents.
     if [ "$START_SOURCE" != "compact" ] || [ ! -f "$SESSIONS_DIR/$SESSION_ID.json" ]; then
       rm -rf "$AGENTS_DIR" 2>/dev/null || true
+      rm -rf "$ASKING_DIR" 2>/dev/null || true
       AGENT_COUNT=0
       PLANNING="false"
       [ "$PERMISSION_MODE" = "plan" ] && PLANNING="true"
@@ -217,7 +244,7 @@ case "$EVENT" in
     # quits itself once the last one is gone, so there's no separate
     # "everyone out" signal to send.
     rm -f "$SESSIONS_DIR/$SESSION_ID.json" "$SESSIONS_DIR/.$SESSION_ID."*tmp
-    rm -rf "$AGENTS_DIR" 2>/dev/null || true
+    rm -rf "$AGENTS_DIR" "$ASKING_DIR" 2>/dev/null || true
     ;;
   SubagentStart)
     mark_agent
@@ -228,14 +255,23 @@ case "$EVENT" in
     # Only agents that were counted. Claude Code also fires this for its own
     # internal helpers (prompt suggestions, /btw), typically right after a
     # Stop, which used to cut the celebration off.
-    marker="$AGENTS_DIR/${AGENT_ID//[^A-Za-z0-9_-]/_}"
+    marker="$AGENTS_DIR/$ASKER"
     if [ -n "$AGENT_ID" ] && [ -f "$marker" ]; then
       rm -f "$marker"
       AGENT_COUNT="$(count_agents)"
+      if [ -f "$ASKING_DIR/$ASKER" ]; then
+        # It was the one asking, so the prompt went with it.
+        done_asking
+        if is_flashing && ! other_prompt_waiting; then
+          if [ "$AGENT_COUNT" -gt 0 ]; then write_state "delegating"; else write_state "idle"; fi
+          exit 0
+        fi
+      fi
       refresh_for_agent_change
     fi
     ;;
   UserPromptSubmit)
+    done_asking
     write_state "thinking"
     ;;
   PreToolUse)
@@ -245,6 +281,7 @@ case "$EVENT" in
       mark_agent
       AGENT_COUNT="$(count_agents)"
     fi
+    done_asking
     if [ "$TOOL_NAME" = "ExitPlanMode" ] || [ "$TOOL_NAME" = "AskUserQuestion" ]; then
       # ExitPlanMode means Claude just finished a plan and is presenting it
       # for approval -- a real "come look at this" moment, not generic tool
@@ -255,7 +292,10 @@ case "$EVENT" in
       # awaiting your approval" the way it covers a permission prompt.
       # AskUserQuestion is the same: he hammered away while Claude was in
       # fact stopped, waiting for an answer.
+      mark_asking
       write_state "needsAttention"
+    elif other_prompt_waiting; then
+      write_state "needsAttention" "" true
     else
       write_state "$(mood_for_tool "$TOOL_NAME")" "$(target_for_tool "$TOOL_NAME")"
     fi
@@ -266,10 +306,16 @@ case "$EVENT" in
     # this, the needsAttention flash kept going through the approved tool's
     # whole run, until the next tool or Stop. Only clears that case; every
     # other mood is left alone so normal walks/animations are unaffected.
-    cur_file="$SESSIONS_DIR/$SESSION_ID.json"
-    if [ -f "$cur_file" ] && grep -q '"state":"needsAttention"' "$cur_file"; then
+    done_asking
+    if is_flashing && ! other_prompt_waiting; then
       write_state "working"
     fi
+    ;;
+  PermissionRequest)
+    # Only remembers who is asking. The flash waits for the Notification, so
+    # a prompt answered within a few seconds doesn't set it off. Prints
+    # nothing: output here would be read as a decision on the request.
+    mark_asking
     ;;
   Stop)
     # The main turn ended, but subagents (typically background ones) may
@@ -280,9 +326,13 @@ case "$EVENT" in
     # would otherwise block every celebration for two hours.
     if [ "$BACKGROUND_AGENTS" = "0" ]; then
       rm -rf "$AGENTS_DIR" 2>/dev/null || true
+      rm -rf "$ASKING_DIR" 2>/dev/null || true
       AGENT_COUNT=0
     fi
-    if [ "$AGENT_COUNT" -gt 0 ]; then
+    done_asking
+    if other_prompt_waiting; then
+      write_state "needsAttention" "" true
+    elif [ "$AGENT_COUNT" -gt 0 ]; then
       write_state "delegating"
     else
       write_state "celebrating"
@@ -292,7 +342,7 @@ case "$EVENT" in
     # Esc also kills the agents the turn was waiting on, without a
     # SubagentStop for them. Any that do live on (background ones) are marked
     # again by their next tool call.
-    rm -rf "$AGENTS_DIR" 2>/dev/null || true
+    rm -rf "$AGENTS_DIR" "$ASKING_DIR" 2>/dev/null || true
     AGENT_COUNT=0
     write_state "idle"
     ;;
@@ -300,6 +350,7 @@ case "$EVENT" in
     # An API error ended the turn without a Stop. Without this (and Interrupt
     # above) the last mood kept playing until the next prompt.
     # Nothing finished, so no celebration.
+    done_asking
     if [ "$AGENT_COUNT" -gt 0 ]; then
       write_state "delegating"
     else
@@ -309,11 +360,14 @@ case "$EVENT" in
   Notification)
     # Only the types that actually wait on the user should make Clawd flash
     # and head back to the editor. The rest (auth_success, agent_completed,
-    # elicitation_complete, ...) are informational, and more get added over
+    # ...) are informational, and more get added over
     # time, so this lists what counts. Empty: versions that sent no type.
     case "$NOTIFICATION_TYPE" in
       permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input|quota_auto_resume_stale|"")
         write_state "needsAttention" ;;
+      elicitation_complete|elicitation_response)
+        # The form was filled in; its tool may still run for a long while.
+        if is_flashing && ! other_prompt_waiting; then write_state "working"; fi ;;
     esac
     ;;
 esac

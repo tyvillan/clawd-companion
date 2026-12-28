@@ -32,6 +32,8 @@ final class DockWalker {
     private var stops: [CGFloat] = []
     private var iconsByTitle: [String: IconGeometry] = [:]
     private var topY: CGFloat = 0
+    /// The icon he last arrived at, to stay with it when the Dock shifts.
+    private var standingOn: String?
     private var timer: Timer?
     private var heightTimer: Timer?
     /// A height that differs from topY, and which read it came from. Taken
@@ -127,24 +129,38 @@ final class DockWalker {
     func start() {
         refreshStops()
         position = CGPoint(x: stops.first ?? 200, y: topY)
+        standingOn = iconTitle(at: position.x)
         onPositionChange?(position)
         scheduleNextMove()
 
         // Nothing announces the Dock finishing a slide, and a standing or
         // sleeping Clawd re-reads nothing by himself, so check now and then.
         let check = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            self?.correctHeight()
+            self?.correctPosition()
         }
         RunLoop.main.add(check, forMode: .common)
         heightTimer = check
     }
 
-    private func correctHeight() {
+    private func correctPosition() {
         guard inFlight == nil else { return }
         refreshStopsIfStale()
-        guard abs(position.y - topY) > 0.5 else { return }
-        position.y = topY
+        moveToRestingPlace()
+    }
+
+    /// An app opening or quitting slides every icon along, which left a
+    /// resting Clawd standing between two of them. Also covers the Dock
+    /// moving to another display.
+    private func moveToRestingPlace() {
+        guard let left = stops.min(), let right = stops.max() else { return }
+        let x = standingOn.flatMap { iconsByTitle[$0]?.centerX } ?? min(max(position.x, left), right)
+        guard abs(position.x - x) > 0.5 || abs(position.y - topY) > 0.5 else { return }
+        position = CGPoint(x: x, y: topY)
         onPositionChange?(position)
+    }
+
+    private func iconTitle(at x: CGFloat) -> String? {
+        iconsByTitle.first { abs($0.value.centerX - x) < 1 }?.key
     }
 
     /// Halts all movement permanently -- called when a session ends and its
@@ -175,9 +191,8 @@ final class DockWalker {
         if let shared = Self.sharedIcons, Date().timeIntervalSince(shared.read) > 0.2 { Self.sharedIcons = nil }
         refreshStops(dockHasSettled: true)
         onResettle?()
-        guard inFlight == nil, let left = stops.min(), let right = stops.max() else { return }
-        position = CGPoint(x: min(max(position.x, left), right), y: topY)
-        onPositionChange?(position)
+        guard inFlight == nil else { return }
+        moveToRestingPlace()
     }
 
     private func refreshStops(dockHasSettled: Bool = false) {
@@ -204,7 +219,8 @@ final class DockWalker {
             let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
             let quartzTop = icons.map(\.quartzY).min() ?? 0
             let candidateTopY = primaryHeight - quartzTop - Self.verticalSeatOffset
-            if candidateTopY >= 0, candidateTopY <= primaryHeight {
+            let dockX = icons[icons.count / 2].centerX
+            if Self.isOnScreen(CGPoint(x: dockX, y: candidateTopY), screens: NSScreen.screens.map(\.frame)) {
                 let read = Self.sharedIcons?.read ?? Date()
                 if dockHasSettled || !hasPreciseGeometry || abs(candidateTopY - topY) <= 0.5 {
                     topY = candidateTopY
@@ -250,6 +266,15 @@ final class DockWalker {
             // Tier 3: even preferences unavailable -- fixed band near the bottom.
             topY = screen.minY + 70
             stops = Array(stride(from: screen.minX + 40, to: screen.maxX - 40, by: 80))
+        }
+    }
+
+    /// Any display counts, not just the primary: a Dock on a display that sits
+    /// lower or higher than it was taken for a bad read, so its height was
+    /// never used.
+    private static func isOnScreen(_ point: CGPoint, screens: [CGRect]) -> Bool {
+        screens.contains {
+            $0.minX <= point.x && point.x <= $0.maxX && $0.minY <= point.y && point.y <= $0.maxY
         }
     }
 
@@ -444,12 +469,14 @@ final class DockWalker {
         }
         inFlight = kind
         setInFlightFlag(kind, true)
+        standingOn = nil
 
         let finish = { [weak self] (arrived: Bool) in
             guard let self else { return }
             if self.inFlight == kind {
                 self.inFlight = nil
                 self.setInFlightFlag(kind, false)
+                if arrived { self.standingOn = self.iconTitle(at: self.position.x) }
             }
             onFinish(arrived)
             self.scheduleNextMove()

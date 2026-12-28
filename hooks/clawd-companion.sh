@@ -50,6 +50,7 @@ PARSED="$(printf '%s' "$PAYLOAD" | "$NODE_BIN" -e '
     console.log(p.permission_mode || "");
     console.log(p.notification_type || "");
     console.log(p.agent_id || "");
+    console.log(p.source || "");
   });
 ' 2>>"$LOG_FILE")"
 
@@ -59,6 +60,7 @@ TOOL_NAME="$(printf '%s\n' "$PARSED" | sed -n '3p')"
 PERMISSION_MODE="$(printf '%s\n' "$PARSED" | sed -n '4p')"
 NOTIFICATION_TYPE="$(printf '%s\n' "$PARSED" | sed -n '5p')"
 AGENT_ID="$(printf '%s\n' "$PARSED" | sed -n '6p')"
+START_SOURCE="$(printf '%s\n' "$PARSED" | sed -n '7p')"
 [ -z "$SESSION_ID" ] && SESSION_ID="unknown"
 # The id becomes part of file paths (including rm -rf targets), so keep it to
 # filename-safe characters. Real ids are UUIDs and pass through unchanged.
@@ -96,7 +98,8 @@ AGENT_COUNT="$(count_agents)"
 # Maps a tool name to the mood it should show while that tool runs.
 mood_for_tool() {
   case "$1" in
-    Artifact) echo "creating" ;;
+    Artifact|mcp__claude-artifacts__publish_*|mcp__claude-artifacts__edit_version|mcp__claude-artifacts__create_from_type)
+      echo "creating" ;;
     Edit|Write|NotebookEdit) echo "typing" ;;
     Read|Grep|Glob|WebFetch|WebSearch) echo "inspecting" ;;
     *) echo "working" ;;
@@ -163,9 +166,14 @@ case "$EVENT" in
     # Creating the file is what spawns this session's companion; "waving"
     # gives it a hello animation, which the app auto-reverts to idle a
     # couple of seconds after rendering.
-    rm -rf "$AGENTS_DIR"
-    AGENT_COUNT=0
-    write_state "waving"
+    #
+    # Compaction also fires SessionStart, usually mid-turn: that's the same
+    # session carrying on, so keep its mood and its running subagents.
+    if [ "$START_SOURCE" != "compact" ] || [ ! -f "$SESSIONS_DIR/$SESSION_ID.json" ]; then
+      rm -rf "$AGENTS_DIR"
+      AGENT_COUNT=0
+      write_state "waving"
+    fi
     ;;
   SessionEnd)
     # Removing the file despawns just this session's companion. The app
@@ -206,7 +214,7 @@ case "$EVENT" in
       write_state "$(mood_for_tool "$TOOL_NAME")" "$(target_for_tool "$TOOL_NAME")"
     fi
     ;;
-  PostToolUse)
+  PostToolUse|PostToolUseFailure)
     # A permission prompt's Notification arrives *after* that tool's
     # PreToolUse, and approving it fires no hook of its own -- so without
     # this, the needsAttention flash kept going through the approved tool's
@@ -228,14 +236,25 @@ case "$EVENT" in
       write_state "celebrating"
     fi
     ;;
-  Notification)
-    # Fires for a permission prompt, an idle-waiting-on-you prompt, and a
-    # few purely informational cases (e.g. auth_success) that don't
-    # actually need the user to do anything -- only the former should make
-    # Clawd flash and head back to the editor.
-    if [ "$NOTIFICATION_TYPE" != "auth_success" ]; then
-      write_state "needsAttention"
+  Interrupt|StopFailure)
+    # The turn ended without a Stop: Esc, or an API error. Without these the
+    # last mood (hammering, thinking) kept playing until the next prompt.
+    # Nothing finished, so no celebration.
+    if [ "$AGENT_COUNT" -gt 0 ]; then
+      write_state "delegating"
+    else
+      write_state "idle"
     fi
+    ;;
+  Notification)
+    # Only the types that actually wait on the user should make Clawd flash
+    # and head back to the editor. The rest (auth_success, agent_completed,
+    # elicitation_complete, ...) are informational, and more get added over
+    # time, so this lists what counts. Empty: versions that sent no type.
+    case "$NOTIFICATION_TYPE" in
+      permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input|quota_auto_resume_stale|"")
+        write_state "needsAttention" ;;
+    esac
     ;;
 esac
 

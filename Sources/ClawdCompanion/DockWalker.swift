@@ -71,6 +71,15 @@ final class DockWalker {
             }
             .store(in: &cancellables)
 
+        // Posted for display changes and when the Dock itself is resized.
+        // Geometry is otherwise only re-read before a walk, so a standing or
+        // sleeping Clawd was left floating at the old Dock height, or off
+        // screen entirely. The delay lets the Dock finish moving first.
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .debounce(for: .seconds(0.7), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.resettle() }
+            .store(in: &cancellables)
+
         state.$isVSCodeFocused
             .removeDuplicates()
             .dropFirst() // ignore the initial seed value at launch
@@ -129,6 +138,16 @@ final class DockWalker {
         refreshStops()
     }
 
+    /// Puts a stationary Clawd back on the Dock after it moved. A walk in
+    /// progress picks the new height up by itself on its next tick.
+    private func resettle() {
+        Self.sharedIcons = nil
+        refreshStops()
+        guard inFlight == nil, let left = stops.min(), let right = stops.max() else { return }
+        position = CGPoint(x: min(max(position.x, left), right), y: topY)
+        onPositionChange?(position)
+    }
+
     private func refreshStops() {
         lastRefresh = Date()
         // Tier 1: precise, from the Dock's own icon geometry via Accessibility.
@@ -143,8 +162,7 @@ final class DockWalker {
         // rather than a real Dock state. Trusting it put the companion's
         // whole window below the visible screen, clipped to a sliver of feet
         // at the very bottom edge. A candidate topY outside the screen is
-        // exactly that case, so it's rejected in favor of falling through to
-        // Tier 2 rather than anchoring to it.
+        // exactly that case, so that height is never used.
         if AXIsProcessTrusted(), let icons = Self.dockIconGeometry(), !icons.isEmpty {
             // AXPositionAttribute is in Quartz's global display space, whose
             // origin is always the *primary* display's top-left -- not
@@ -156,15 +174,21 @@ final class DockWalker {
             let candidateTopY = primaryHeight - quartzTop - Self.verticalSeatOffset
             if candidateTopY >= 0, candidateTopY <= primaryHeight {
                 topY = candidateTopY
-                stops = icons.map(\.centerX)
-                measuredTileSize = icons.map(\.size).reduce(0, +) / CGFloat(icons.count)
-                iconsByTitle = [:]
-                for icon in icons where icon.title != nil {
-                    iconsByTitle[icon.title!] = icon
-                }
-                hasPreciseGeometry = true
-                return
+            } else if !hasPreciseGeometry {
+                // The Dock is hidden just past the screen edge (auto-hide, or
+                // the screen is locked). Only the height is unusable: icon
+                // positions and names are still right, and dropping them left
+                // a companion that spawned then unable to find VS Code.
+                topY = Self.estimatedTopY(tileSize: Self.dockTileSize() ?? 64)
             }
+            stops = icons.map(\.centerX)
+            measuredTileSize = icons.map(\.size).reduce(0, +) / CGFloat(icons.count)
+            iconsByTitle = [:]
+            for icon in icons where icon.title != nil {
+                iconsByTitle[icon.title!] = icon
+            }
+            hasPreciseGeometry = true
+            return
         }
 
         // A one-off AX hiccup after a good read: keep the last real geometry.
@@ -176,7 +200,7 @@ final class DockWalker {
         let tileSize = Self.dockTileSize() ?? 64
         measuredTileSize = tileSize
         iconsByTitle = [:]
-        topY = screen.minY + tileSize * 1.15 - Self.verticalSeatOffset
+        topY = screen.minY + Self.estimatedTopY(tileSize: tileSize)
         let span = min(screen.width * 0.6, 900)
         stops = Array(stride(from: screen.midX - span / 2, to: screen.midX + span / 2, by: tileSize))
         if stops.isEmpty {
@@ -184,6 +208,11 @@ final class DockWalker {
             topY = screen.minY + 70
             stops = Array(stride(from: screen.minX + 40, to: screen.maxX - 40, by: 80))
         }
+    }
+
+    /// Roughly where the Dock's icons top out, from its size preference.
+    private static func estimatedTopY(tileSize: CGFloat) -> CGFloat {
+        tileSize * 1.15 - verticalSeatOffset
     }
 
     private func scheduleNextMove() {
@@ -214,7 +243,7 @@ final class DockWalker {
             to: target,
             kind: .wander,
             isStillValid: { [weak state] in state?.displayState == .walking },
-            onFinish: {}
+            onFinish: { _ in }
         )
     }
 
@@ -244,7 +273,7 @@ final class DockWalker {
             to: stopX,
             kind: .target,
             isStillValid: { [weak state] in state?.targetApp != nil },
-            onFinish: { [weak state] in
+            onFinish: { [weak state] _ in
                 // Release the target once arrived -- otherwise targetApp
                 // stays set indefinitely (nothing else clears it between
                 // tool calls of the same kind, and removeDuplicates means a
@@ -276,7 +305,9 @@ final class DockWalker {
             to: homeX,
             kind: .home,
             isStillValid: { [weak state] in state?.isVSCodeFocused == true },
-            onFinish: { [weak state] in state?.markHomeArrival() }
+            // Only a completed walk counts: leaving VS Code again partway
+            // used to mark him home and put him to sleep mid-Dock.
+            onFinish: { [weak state] arrived in if arrived { state?.markHomeArrival() } }
         )
     }
 
@@ -304,7 +335,7 @@ final class DockWalker {
             to: homeX,
             kind: .home,
             isStillValid: { [weak state] in state?.isHeadingHome == true },
-            onFinish: {}
+            onFinish: { _ in }
         )
     }
 
@@ -359,7 +390,7 @@ final class DockWalker {
         to targetX: CGFloat,
         kind: WalkKind,
         isStillValid: @escaping () -> Bool,
-        onFinish: @escaping () -> Void
+        onFinish: @escaping (_ arrived: Bool) -> Void
     ) {
         if let interrupted = inFlight {
             setInFlightFlag(interrupted, false)
@@ -367,20 +398,20 @@ final class DockWalker {
         inFlight = kind
         setInFlightFlag(kind, true)
 
-        let finish = { [weak self] in
+        let finish = { [weak self] (arrived: Bool) in
             guard let self else { return }
             if self.inFlight == kind {
                 self.inFlight = nil
                 self.setInFlightFlag(kind, false)
             }
-            onFinish()
+            onFinish(arrived)
             self.scheduleNextMove()
         }
 
         let startX = position.x
         let distance = targetX - startX
         guard abs(distance) > 1 else {
-            finish()
+            finish(true)
             return
         }
         // Clamped at both ends regardless of the configured speed, so a very
@@ -398,7 +429,7 @@ final class DockWalker {
             guard let self else { tick.invalidate(); return }
             guard isStillValid() else {
                 tick.invalidate()
-                finish()
+                finish(false)
                 return
             }
             let elapsed = Date().timeIntervalSince(startTime)
@@ -412,7 +443,7 @@ final class DockWalker {
             }
             if t >= 1.0 {
                 tick.invalidate()
-                finish()
+                finish(true)
             }
         }
     }
@@ -432,7 +463,21 @@ final class DockWalker {
         let title: String?
     }
 
+    /// Reading the Dock costs three round trips per icon on the main thread
+    /// (~7ms warm, tens of ms on a cold read), and it's the same Dock for every companion, so concurrent
+    /// sessions share one read instead of each doing their own.
+    private static var sharedIcons: (read: Date, icons: [IconGeometry])?
+
     private static func dockIconGeometry() -> [IconGeometry]? {
+        if let shared = sharedIcons, Date().timeIntervalSince(shared.read) < refreshInterval {
+            return shared.icons
+        }
+        guard let icons = readDockIcons() else { return nil }
+        sharedIcons = (Date(), icons)
+        return icons
+    }
+
+    private static func readDockIcons() -> [IconGeometry]? {
         guard let dockApp = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.dock" })
         else { return nil }
 

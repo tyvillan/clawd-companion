@@ -28,6 +28,9 @@ final class FocusWatcher {
         ) { [weak self] notification in
             guard let self else { return }
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            // Opening his own Settings isn't leaving VS Code: it used to set
+            // every idle companion hopping for attention.
+            if app?.processIdentifier == ProcessInfo.processInfo.processIdentifier { return }
             self.isFocused = Self.isVSCode(app)
             self.onChange(self.isFocused)
         }

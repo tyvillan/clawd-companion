@@ -125,15 +125,15 @@ final class StatusItemController {
     }
 
     @objc private func openSettings() {
+        // Re-read the system's notification state each time Settings opens --
+        // the user may have changed it in System Settings since last time.
+        alerter.refreshAuthorization()
         if let window = settingsWindow {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
         }
 
-        // Re-read the system's notification state each time Settings opens --
-        // the user may have changed it in System Settings since last time.
-        alerter.refreshAuthorization()
         let view = SettingsView(settings: settings, alerter: alerter)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 680),

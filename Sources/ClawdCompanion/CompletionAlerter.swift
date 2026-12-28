@@ -27,6 +27,10 @@ final class CompletionAlerter: NSObject, ObservableObject, UNUserNotificationCen
         UNUserNotificationCenter.current().delegate = self
 
         refreshAuthorization()
+        // Coming back from System Settings with our window still open.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.refreshAuthorization() }
         // A setting that persisted from a previous launch has to re-register
         // here; previously authorization was only ever requested at the
         // moment the toggle flipped, so restarting the app with it already on
@@ -46,6 +50,19 @@ final class CompletionAlerter: NSObject, ObservableObject, UNUserNotificationCen
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         completionHandler([.banner, .list])
+    }
+
+    /// When a banner was last clicked. macOS may report that as the app being
+    /// opened again, which mustn't bring up Settings.
+    private(set) var lastBannerClick: Date = .distantPast
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        lastBannerClick = Date()
+        completionHandler()
     }
 
     /// Claude finished responding.
@@ -99,10 +116,9 @@ final class CompletionAlerter: NSObject, ObservableObject, UNUserNotificationCen
     }
 
     private func postBanner(body: String) {
-        // Only a hard denial is worth skipping; "not yet determined" still
-        // gets posted, since the request may simply not have come back yet.
-        guard notificationsAuthorized != false else { return }
-
+        // Posted whatever notificationsAuthorized says: macOS drops it if
+        // they're denied, while our copy of that answer can be out of date
+        // and kept banners off until a relaunch after they were allowed.
         let content = UNMutableNotificationContent()
         content.title = "Claude Code"
         content.body = body

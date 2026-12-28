@@ -216,9 +216,15 @@ refresh_for_agent_change() {
 }
 
 launch_app_if_needed() {
-  if [ -x "$APP_BIN" ] && ! pgrep -f "$APP_BIN" >/dev/null 2>&1; then
-    # Never fail the hook over this: Claude Code shows that as an error.
+  # By process name, so a copy running from anywhere counts.
+  if pgrep -x ClawdCompanion >/dev/null 2>&1; then return 0; fi
+  # Never fail the hook over this: Claude Code shows that as an error.
+  if [ -x "$APP_BIN" ]; then
     open -g "$APP_BUNDLE" >>"$LOG_FILE" 2>&1 || true
+  elif [ "$EVENT" = "SessionStart" ] || [ "$EVENT" = "UserPromptSubmit" ]; then
+    # A downloaded copy, or a clone kept elsewhere: let macOS find it. Not on
+    # every tool call, since there may be no copy at all.
+    open -g -b com.tyvillan.clawdcompanion >/dev/null 2>&1 || true
   fi
 }
 

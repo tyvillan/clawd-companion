@@ -86,7 +86,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// never happens, so its `--settings` argument is lost. Ignored just after
     /// launch, when two hooks firing at once may both try to start him.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if Date().timeIntervalSince(launchedAt) > 5 { statusItemController.presentSettings() }
+        guard Date().timeIntervalSince(launchedAt) > 5 else { return false }
+        // The click on a banner may be reported just before or after this.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, Date().timeIntervalSince(self.alerter.lastBannerClick) > 2 else { return }
+            self.statusItemController.presentSettings()
+        }
         return false
     }
 

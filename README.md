@@ -177,7 +177,7 @@ Preferences live in `UserDefaults` under `com.tyvillan.clawdcompanion`.
 
 ## Requirements
 
-macOS 14 (Sonoma) or later, Apple Silicon or Intel — `build.sh` produces a universal binary, so either Mac runs it unmodified.
+macOS 14 (Sonoma) or later, Apple Silicon or Intel — `build.sh` produces a universal binary, so either Mac runs it unmodified. The hook uses Node if you have it and macOS's built-in JavaScript if you don't.
 
 ## Setup
 

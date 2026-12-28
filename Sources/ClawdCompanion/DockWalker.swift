@@ -55,6 +55,7 @@ final class DockWalker {
     /// to the estimated Tier 2 stops (which would also empty iconsByTitle and
     /// make every named target unresolvable for that moment).
     private var hasPreciseGeometry = false
+    private var gainedPreciseGeometry = false
     private var lastRefresh: Date = .distantPast
     /// Dock contents change while sessions run (apps open and quit, which
     /// shifts every icon after them), so geometry is re-read before walks,
@@ -114,7 +115,13 @@ final class DockWalker {
             .store(in: &cancellables)
     }
 
+    /// Once per launch: every session has a walker, and each used to bring the
+    /// system's dialog up again.
+    private static var hasRequestedAccessibility = false
+
     func requestAccessibilityIfNeeded() {
+        guard !Self.hasRequestedAccessibility else { return }
+        Self.hasRequestedAccessibility = true
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
@@ -145,6 +152,11 @@ final class DockWalker {
     private func correctPosition() {
         guard inFlight == nil else { return }
         refreshStopsIfStale()
+        if gainedPreciseGeometry {
+            // Accessibility was just granted: his size came from an estimate.
+            gainedPreciseGeometry = false
+            onResettle?()
+        }
         moveToRestingPlace()
     }
 
@@ -246,6 +258,7 @@ final class DockWalker {
             for icon in icons where icon.title != nil {
                 iconsByTitle[icon.title!] = icon
             }
+            if !hasPreciseGeometry { gainedPreciseGeometry = true }
             hasPreciseGeometry = true
             return
         }
@@ -598,19 +611,12 @@ final class DockWalker {
         return geometry
     }
 
+    /// Read in-process: this runs every few seconds while Accessibility isn't
+    /// granted, and used to start a `defaults` process each time and wait for it.
     private static func dockTileSize() -> CGFloat? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-        process.arguments = ["read", "com.apple.dock", "tilesize"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        guard (try? process.run()) != nil else { return nil }
-        process.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let value = Double(text)
-        else { return nil }
-        return CGFloat(value)
+        let dock = "com.apple.dock" as CFString
+        CFPreferencesAppSynchronize(dock)
+        guard let value = CFPreferencesCopyAppValue("tilesize" as CFString, dock) as? NSNumber else { return nil }
+        return CGFloat(value.doubleValue)
     }
 }

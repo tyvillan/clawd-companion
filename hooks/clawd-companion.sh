@@ -24,7 +24,7 @@ mkdir -p "$SESSIONS_DIR"
 PAYLOAD="$(cat)"
 
 # Hooks run without nvm's shell setup, so `node` is often not on PATH. Fall
-# back to the newest nvm-installed version (or Homebrew) before giving up.
+# back to the newest nvm-installed version (or Homebrew).
 NODE_BIN="$(command -v node 2>/dev/null || true)"
 if [ -z "$NODE_BIN" ]; then
   # Highest installed nvm version (version sort, not alphabetical, so v24
@@ -36,32 +36,35 @@ if [ -z "$NODE_BIN" ]; then
     if [ -x "$cand" ]; then NODE_BIN="$cand"; break; fi
   done
 fi
-if [ -z "$NODE_BIN" ]; then
-  echo "clawd-companion.sh: node not found" >>"$LOG_FILE"
-  exit 0
-fi
 
-PARSED="$(printf '%s' "$PAYLOAD" | "$NODE_BIN" -e '
-  let d = "";
-  process.stdin.on("data", c => d += c);
-  process.stdin.on("end", () => {
+PARSE_JS='
+  function fields(d) {
     let p;
-    try { p = JSON.parse(d); } catch { p = {}; }
-    console.log(p.hook_event_name || "");
-    console.log(p.session_id || "");
-    console.log(p.tool_name || "");
-    console.log(p.permission_mode || "");
-    console.log(p.notification_type || "");
-    console.log(p.agent_id || "");
-    console.log(p.source || "");
-    console.log(p.agent_type || "");
+    try { p = JSON.parse(d) || {}; } catch (e) { p = {}; }
     // Stop lists what is still running in the background. Blank when the
     // field is missing (older versions), so that never reads as "none".
     const agentish = ["subagent", "teammate", "workflow"];
-    console.log(Array.isArray(p.background_tasks)
-      ? p.background_tasks.filter(t => t && agentish.includes(t.type)).length : "");
-  });
-' 2>>"$LOG_FILE")"
+    const running = Array.isArray(p.background_tasks)
+      ? String(p.background_tasks.filter(t => t && agentish.includes(t.type)).length) : "";
+    return [p.hook_event_name, p.session_id, p.tool_name, p.permission_mode, p.notification_type,
+      p.agent_id, p.source, p.agent_type, running].map(v => v || "").join("\n");
+  }
+'
+if [ -n "$NODE_BIN" ]; then
+  PARSED="$(printf '%s' "$PAYLOAD" | "$NODE_BIN" -e "$PARSE_JS"'
+    let d = "";
+    process.stdin.on("data", c => d += c);
+    process.stdin.on("end", () => console.log(fields(d)));
+  ' 2>>"$LOG_FILE")"
+else
+  # Claude Code doesn't need Node, so plenty of Macs have none. macOS can run
+  # the same JavaScript itself, just a little slower.
+  PARSED="$(printf '%s' "$PAYLOAD" | /usr/bin/osascript -l JavaScript -e "$PARSE_JS"'
+    ObjC.import("Foundation");
+    const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+    fields(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding)) || "");
+  ' 2>>"$LOG_FILE")"
+fi
 
 EVENT="$(printf '%s\n' "$PARSED" | sed -n '1p')"
 SESSION_ID="$(printf '%s\n' "$PARSED" | sed -n '2p')"

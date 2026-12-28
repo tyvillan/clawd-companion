@@ -18,6 +18,11 @@ final class DockWalker {
     private let settings: Settings
     var onPositionChange: ((CGPoint) -> Void)?
     var onFootToggle: (() -> Void)?
+    /// Called after the Dock itself changed and geometry was re-read.
+    var onResettle: (() -> Void)?
+    /// Whether standing at this icon keeps the companion fully on screen --
+    /// only the owner knows its slot offset. Used to pick wander stops.
+    var fitsOnScreen: ((CGFloat) -> Bool)?
 
     private(set) var position: CGPoint = .zero
     /// Average measured Dock icon size (points), used by the app to size
@@ -28,6 +33,11 @@ final class DockWalker {
     private var iconsByTitle: [String: IconGeometry] = [:]
     private var topY: CGFloat = 0
     private var timer: Timer?
+    private var heightTimer: Timer?
+    /// A height that differs from topY, and which read it came from. Taken
+    /// only once a separate read agrees: the Dock slides in and out (unlock,
+    /// auto-hide), and a read mid-slide left him parked inside it.
+    private var unconfirmedTopY: (y: CGFloat, read: Date)?
     private var cancellables = Set<AnyCancellable>()
 
     /// The three kinds of walk share one timer, so starting a walk silently
@@ -119,6 +129,22 @@ final class DockWalker {
         position = CGPoint(x: stops.first ?? 200, y: topY)
         onPositionChange?(position)
         scheduleNextMove()
+
+        // Nothing announces the Dock finishing a slide, and a standing or
+        // sleeping Clawd re-reads nothing by himself, so check now and then.
+        let check = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            self?.correctHeight()
+        }
+        RunLoop.main.add(check, forMode: .common)
+        heightTimer = check
+    }
+
+    private func correctHeight() {
+        guard inFlight == nil else { return }
+        refreshStopsIfStale()
+        guard abs(position.y - topY) > 0.5 else { return }
+        position.y = topY
+        onPositionChange?(position)
     }
 
     /// Halts all movement permanently -- called when a session ends and its
@@ -128,9 +154,13 @@ final class DockWalker {
     func stop() {
         timer?.invalidate()
         timer = nil
+        heightTimer?.invalidate()
+        heightTimer = nil
         cancellables.removeAll()
         onPositionChange = nil
         onFootToggle = nil
+        onResettle = nil
+        fitsOnScreen = nil
     }
 
     private func refreshStopsIfStale() {
@@ -141,14 +171,16 @@ final class DockWalker {
     /// Puts a stationary Clawd back on the Dock after it moved. A walk in
     /// progress picks the new height up by itself on its next tick.
     private func resettle() {
-        Self.sharedIcons = nil
-        refreshStops()
+        // One fresh read, shared: every companion gets this same notification.
+        if let shared = Self.sharedIcons, Date().timeIntervalSince(shared.read) > 0.2 { Self.sharedIcons = nil }
+        refreshStops(dockHasSettled: true)
+        onResettle?()
         guard inFlight == nil, let left = stops.min(), let right = stops.max() else { return }
         position = CGPoint(x: min(max(position.x, left), right), y: topY)
         onPositionChange?(position)
     }
 
-    private func refreshStops() {
+    private func refreshStops(dockHasSettled: Bool = false) {
         lastRefresh = Date()
         // Tier 1: precise, from the Dock's own icon geometry via Accessibility.
         // Note this deliberately does NOT use CGWindowListCopyWindowInfo's
@@ -173,7 +205,18 @@ final class DockWalker {
             let quartzTop = icons.map(\.quartzY).min() ?? 0
             let candidateTopY = primaryHeight - quartzTop - Self.verticalSeatOffset
             if candidateTopY >= 0, candidateTopY <= primaryHeight {
-                topY = candidateTopY
+                let read = Self.sharedIcons?.read ?? Date()
+                if dockHasSettled || !hasPreciseGeometry || abs(candidateTopY - topY) <= 0.5 {
+                    topY = candidateTopY
+                    unconfirmedTopY = nil
+                } else if let pending = unconfirmedTopY, abs(pending.y - candidateTopY) <= 0.5 {
+                    if pending.read != read {
+                        topY = candidateTopY
+                        unconfirmedTopY = nil
+                    }
+                } else {
+                    unconfirmedTopY = (candidateTopY, read)
+                }
             } else if !hasPreciseGeometry {
                 // The Dock is hidden just past the screen edge (auto-hide, or
                 // the screen is locked). Only the height is unusable: icon
@@ -235,7 +278,8 @@ final class DockWalker {
             return
         }
         refreshStopsIfStale()
-        guard let target = stops.randomElement() else {
+        let reachable = stops.filter { fitsOnScreen?($0) ?? true }
+        guard let target = (reachable.isEmpty ? stops : reachable).randomElement() else {
             scheduleNextMove()
             return
         }

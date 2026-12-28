@@ -51,6 +51,12 @@ PARSED="$(printf '%s' "$PAYLOAD" | "$NODE_BIN" -e '
     console.log(p.notification_type || "");
     console.log(p.agent_id || "");
     console.log(p.source || "");
+    console.log(p.agent_type || "");
+    // Stop lists what is still running in the background. Blank when the
+    // field is missing (older versions), so that never reads as "none".
+    const agentish = ["subagent", "teammate", "workflow"];
+    console.log(Array.isArray(p.background_tasks)
+      ? p.background_tasks.filter(t => t && agentish.includes(t.type)).length : "");
   });
 ' 2>>"$LOG_FILE")"
 
@@ -61,6 +67,8 @@ PERMISSION_MODE="$(printf '%s\n' "$PARSED" | sed -n '4p')"
 NOTIFICATION_TYPE="$(printf '%s\n' "$PARSED" | sed -n '5p')"
 AGENT_ID="$(printf '%s\n' "$PARSED" | sed -n '6p')"
 START_SOURCE="$(printf '%s\n' "$PARSED" | sed -n '7p')"
+AGENT_TYPE="$(printf '%s\n' "$PARSED" | sed -n '8p')"
+BACKGROUND_AGENTS="$(printf '%s\n' "$PARSED" | sed -n '9p')"
 [ -z "$SESSION_ID" ] && SESSION_ID="unknown"
 # The id becomes part of file paths (including rm -rf targets), so keep it to
 # filename-safe characters. Real ids are UUIDs and pass through unchanged.
@@ -75,12 +83,18 @@ SESSION_ID="${SESSION_ID//[^A-Za-z0-9_-]/_}"
 # forever.
 SESSION_PID="$PPID"
 
-# permission_mode is a common field on every hook event (not tied to a
-# specific tool), so this reflects whether we're *currently* in plan mode
-# regardless of which tool (if any) is running -- plan mode spans many tool
-# calls between EnterPlanMode and ExitPlanMode, not just one.
+# permission_mode isn't tied to a specific tool, so this reflects whether
+# we're *currently* in plan mode regardless of which tool (if any) is running
+# -- plan mode spans many tool calls between EnterPlanMode and ExitPlanMode,
+# not just one. Some events (Notification, SubagentStart, StopFailure) don't
+# carry the field at all: that says nothing about the mode, so keep the last
+# known one rather than dropping the blueprint mid-plan.
 PLANNING="false"
-[ "$PERMISSION_MODE" = "plan" ] && PLANNING="true"
+if [ "$PERMISSION_MODE" = "plan" ]; then
+  PLANNING="true"
+elif [ -z "$PERMISSION_MODE" ] && grep -qs '"planning":true' "$SESSIONS_DIR/$SESSION_ID.json"; then
+  PLANNING="true"
+fi
 
 # Subagents currently running for this session, tracked as one marker file
 # per agent_id (written on SubagentStart, removed on SubagentStop) for the
@@ -92,6 +106,15 @@ count_agents() {
   [ -d "$AGENTS_DIR" ] || { echo 0; return; }
   find "$AGENTS_DIR" -type f -mmin +120 -delete 2>/dev/null || true
   find "$AGENTS_DIR" -type f 2>/dev/null | wc -l | tr -d ' '
+}
+# Marks AGENT_ID as running. The built-in web-fetch agent is skipped: Claude
+# Code doesn't run our SubagentStop for it, so its marker would never go away
+# and every later Stop would look like work was still going on.
+mark_agent() {
+  if [ -n "$AGENT_ID" ] && [ "$AGENT_TYPE" != "web-fetch" ]; then
+    mkdir -p "$AGENTS_DIR"
+    : > "$AGENTS_DIR/${AGENT_ID//[^A-Za-z0-9_-]/_}"
+  fi
 }
 AGENT_COUNT="$(count_agents)"
 
@@ -131,15 +154,18 @@ write_state() {
   # session at once, and with a shared temp name one run's mv took the file
   # out from under another's, failing that hook and dropping its update.
   local tmp="$SESSIONS_DIR/.$SESSION_ID.$$.tmp"
-  printf '{"state":"%s","target":"%s","planning":%s,"agents":%s,"pid":%s}' "$1" "${2:-}" "$PLANNING" "$AGENT_COUNT" "$SESSION_PID" > "$tmp"
+  # "quiet": the app updates what it shows but doesn't treat this write as a
+  # new event, so nothing alerts again.
+  printf '{"state":"%s","target":"%s","planning":%s,"agents":%s,"quiet":%s,"pid":%s}' "$1" "${2:-}" "$PLANNING" "$AGENT_COUNT" "${3:-false}" "$SESSION_PID" > "$tmp"
   mv -f "$tmp" "$SESSIONS_DIR/$SESSION_ID.json"
 }
 
 # Rewrites the state file after the agent count changed, keeping whatever
 # the session was already doing. Every write bumps the app's mood event, and
-# celebrating/needsAttention/waving trigger alerts or a re-flash, so those
-# are never replayed from here -- they become "delegating" (or idle once the
-# last agent is gone) instead.
+# celebrating/waving would replay their animation or alert, so those become
+# "delegating" (or idle once the last agent is gone) instead. needsAttention
+# stays, written quietly: a prompt is still waiting on the user, whatever a
+# parallel agent just did.
 refresh_for_agent_change() {
   local file="$SESSIONS_DIR/$SESSION_ID.json" cur="idle" tgt=""
   if [ -f "$file" ]; then
@@ -147,7 +173,11 @@ refresh_for_agent_change() {
     tgt="$(sed -n 's/.*"target":"\([^"]*\)".*/\1/p' "$file")"
   fi
   case "$cur" in
-    celebrating|needsAttention|waving|idle|delegating|"")
+    needsAttention)
+      write_state "$cur" "" true
+      return
+      ;;
+    celebrating|waving|idle|delegating|"")
       if [ "$AGENT_COUNT" -gt 0 ]; then cur="delegating"; else cur="idle"; fi
       tgt=""
       ;;
@@ -157,7 +187,8 @@ refresh_for_agent_change() {
 
 launch_app_if_needed() {
   if [ -x "$APP_BIN" ] && ! pgrep -f "$APP_BIN" >/dev/null 2>&1; then
-    open -g "$APP_BUNDLE" >>"$LOG_FILE" 2>&1
+    # Never fail the hook over this: Claude Code shows that as an error.
+    open -g "$APP_BUNDLE" >>"$LOG_FILE" 2>&1 || true
   fi
 }
 
@@ -172,6 +203,8 @@ case "$EVENT" in
     if [ "$START_SOURCE" != "compact" ] || [ ! -f "$SESSIONS_DIR/$SESSION_ID.json" ]; then
       rm -rf "$AGENTS_DIR"
       AGENT_COUNT=0
+      PLANNING="false"
+      [ "$PERMISSION_MODE" = "plan" ] && PLANNING="true"
       write_state "waving"
     fi
     ;;
@@ -183,25 +216,32 @@ case "$EVENT" in
     rm -rf "$AGENTS_DIR"
     ;;
   SubagentStart)
-    if [ -n "$AGENT_ID" ]; then
-      mkdir -p "$AGENTS_DIR"
-      : > "$AGENTS_DIR/${AGENT_ID//[^A-Za-z0-9_-]/_}"
-      AGENT_COUNT="$(count_agents)"
-    fi
+    mark_agent
+    AGENT_COUNT="$(count_agents)"
     refresh_for_agent_change
     ;;
   SubagentStop)
-    if [ -n "$AGENT_ID" ]; then
-      rm -f "$AGENTS_DIR/${AGENT_ID//[^A-Za-z0-9_-]/_}"
+    # Only agents that were counted. Claude Code also fires this for its own
+    # internal helpers (prompt suggestions, /btw), typically right after a
+    # Stop, which used to cut the celebration off.
+    marker="$AGENTS_DIR/${AGENT_ID//[^A-Za-z0-9_-]/_}"
+    if [ -n "$AGENT_ID" ] && [ -f "$marker" ]; then
+      rm -f "$marker"
       AGENT_COUNT="$(count_agents)"
+      refresh_for_agent_change
     fi
-    refresh_for_agent_change
     ;;
   UserPromptSubmit)
     write_state "thinking"
     ;;
   PreToolUse)
-    if [ "$TOOL_NAME" = "ExitPlanMode" ]; then
+    # A tool call from inside a subagent proves it's running: this restores
+    # one an interrupt cleared, and keeps a long one from ageing out.
+    if [ -n "$AGENT_ID" ]; then
+      mark_agent
+      AGENT_COUNT="$(count_agents)"
+    fi
+    if [ "$TOOL_NAME" = "ExitPlanMode" ] || [ "$TOOL_NAME" = "AskUserQuestion" ]; then
       # ExitPlanMode means Claude just finished a plan and is presenting it
       # for approval -- a real "come look at this" moment, not generic tool
       # activity. Falling through to mood_for_tool's default ("working")
@@ -209,6 +249,8 @@ case "$EVENT" in
       # unfocused jump-for-attention fallback fired instead of a flash once
       # mood drifted back to idle -- no Notification event covers "plan is
       # awaiting your approval" the way it covers a permission prompt.
+      # AskUserQuestion is the same: he hammered away while Claude was in
+      # fact stopped, waiting for an answer.
       write_state "needsAttention"
     else
       write_state "$(mood_for_tool "$TOOL_NAME")" "$(target_for_tool "$TOOL_NAME")"
@@ -229,16 +271,30 @@ case "$EVENT" in
     # The main turn ended, but subagents (typically background ones) may
     # still be running -- Claude isn't actually done, so no completion
     # alert yet. The turn that follows once they report back ends with its
-    # own Stop, which celebrates.
+    # own Stop, which celebrates. Claude Code's own list settles it: an
+    # agent that was killed fires no SubagentStop, and its leftover marker
+    # would otherwise block every celebration for two hours.
+    if [ "$BACKGROUND_AGENTS" = "0" ]; then
+      rm -rf "$AGENTS_DIR"
+      AGENT_COUNT=0
+    fi
     if [ "$AGENT_COUNT" -gt 0 ]; then
       write_state "delegating"
     else
       write_state "celebrating"
     fi
     ;;
-  Interrupt|StopFailure)
-    # The turn ended without a Stop: Esc, or an API error. Without these the
-    # last mood (hammering, thinking) kept playing until the next prompt.
+  Interrupt)
+    # Esc also kills the agents the turn was waiting on, without a
+    # SubagentStop for them. Any that do live on (background ones) are marked
+    # again by their next tool call.
+    rm -rf "$AGENTS_DIR"
+    AGENT_COUNT=0
+    write_state "idle"
+    ;;
+  StopFailure)
+    # An API error ended the turn without a Stop. Without this (and Interrupt
+    # above) the last mood kept playing until the next prompt.
     # Nothing finished, so no celebration.
     if [ "$AGENT_COUNT" -gt 0 ]; then
       write_state "delegating"

@@ -10,6 +10,8 @@ final class StatusItemController {
     private let alerter: CompletionAlerter
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
+    var isSettingsOpen: Bool { settingsWindow.map { $0.isVisible || $0.isMiniaturized } ?? false }
+    var onSettingsClosed: (() -> Void)?
     /// Resolved lazily on each click rather than captured once -- companions
     /// come and go with sessions, so a stored list would go stale.
     private var bodyFrameProvider: () -> [NSRect] = { [] }
@@ -153,6 +155,12 @@ final class StatusItemController {
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         settingsWindow = window
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            // Sent before the window goes away, so wait until it has.
+            DispatchQueue.main.async { self?.onSettingsClosed?() }
+        }
     }
 
     @objc private func quit() {

@@ -38,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.companions.values.filter { $0.panel.alphaValue > 0 }.map(\.bodyFrame) ?? []
         }
 
+        statusItemController.onSettingsClosed = { [weak self] in self?.quitIfNothingLeft() }
+
         focusWatcher = FocusWatcher { [weak self] focused in
             self?.companions.values.forEach { $0.state.isVSCodeFocused = focused }
         }
@@ -90,9 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // of leaving a hole (and stranding its color unused).
         repackSlots()
 
-        if hasSeenASession, companions.isEmpty {
-            fadeOutAndQuit()
-        }
+        if hasSeenASession { quitIfNothingLeft() }
     }
 
     private func spawnCompanion(for sessionID: String) {
@@ -122,12 +122,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return slot
     }
 
-    /// Assigns slots 0..n-1 in a stable order so the set of colors on screen
-    /// is always a prefix of the palette. Sorted by session id (not by
-    /// arrival) so the ordering is deterministic across relaunches.
+    /// Assigns slots 0..n-1, keeping the companions' current order, so the
+    /// set of colors on screen is always a prefix of the palette. Ordering by
+    /// session id instead meant a new session whose random id happened to
+    /// sort first took over orange and recolored everyone already there.
     private func repackSlots() {
-        for (index, id) in companions.keys.sorted().enumerated() {
-            companions[id]?.reassign(slotIndex: index)
+        let ordered = companions.values.sorted { $0.slotIndex < $1.slotIndex }
+        for (index, companion) in ordered.enumerated() {
+            companion.reassign(slotIndex: index)
         }
     }
 
@@ -137,22 +139,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleQuitRequest(from sessionID: String) {
         companions.removeValue(forKey: sessionID)?.close()
         repackSlots()
-        if companions.isEmpty {
-            fadeOutAndQuit()
-        }
+        quitIfNothingLeft()
     }
 
-    private func fadeOutAndQuit() {
-        let panels = companions.values.map(\.panel)
-        guard !panels.isEmpty else { NSApp.terminate(nil); return }
-        NSAnimationContext.runAnimationGroup(
-            { ctx in
-                ctx.duration = 0.25
-                panels.forEach { $0.animator().alphaValue = 0 }
-            },
-            completionHandler: {
-                NSApp.terminate(nil)
-            }
-        )
+    /// Exits once the last companion is gone, but not while Settings is open:
+    /// the window used to vanish mid-edit when a session ended. Closing it
+    /// calls this again.
+    private func quitIfNothingLeft() {
+        guard companions.isEmpty, !statusItemController.isSettingsOpen else { return }
+        NSApp.terminate(nil)
     }
 }

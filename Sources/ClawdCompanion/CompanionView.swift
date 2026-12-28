@@ -87,8 +87,10 @@ struct CompanionView: View {
     /// Orbiting helpers move on wall-clock time, so whenever any are on screen
     /// the view has to redraw fast enough for that to look smooth, whatever
     /// the current mood's own (often much slower) beat is.
+    /// Always a whole fraction of the beat: redrawing a 0.15s beat every 0.1s
+    /// made typing stutter, holding poses for 0.1s and 0.2s by turns.
     private var tickInterval: Double {
-        state.agentCount > 0 ? min(moodBeat, 0.1) : moodBeat
+        state.agentCount > 0 ? moodBeat / (moodBeat / 0.1).rounded(.up) : moodBeat
     }
 
     /// How long one beat of the current mood's animation lasts. Beats are

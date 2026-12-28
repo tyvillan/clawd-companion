@@ -89,6 +89,11 @@ final class SessionCompanion {
         walker.onFootToggle = { [weak self] in
             self?.state.footToggle.toggle()
         }
+        walker.onResettle = { [weak self] in self?.matchDockSize() }
+        walker.fitsOnScreen = { [weak self] x in
+            guard let self else { return true }
+            return self.clampedCenterX(forAnchorX: x) == self.slottedCenterX(forAnchorX: x)
+        }
         walker.start()
 
         watcher = StateFileWatcher(path: statePath, state: state) { [weak self] in
@@ -131,6 +136,14 @@ final class SessionCompanion {
 
     /// Where Clawd himself is on screen, without the window's headroom.
     var bodyFrame: NSRect { CompanionView.bodyRect(inWindow: panel.frame, pixelSize: pixelSize) }
+
+    /// The Dock was resized: he's sized relative to its icons, so follow it
+    /// instead of keeping the size measured when this session started.
+    private func matchDockSize() {
+        let scale = settings.scaleMultiplier
+        let wanted = Self.pixelSize(forMeasuredTileSize: walker.measuredTileSize, scale: scale)
+        if abs(wanted - pixelSize) > 0.02 { applyScale(scale) }
+    }
 
     func applyScale(_ scale: Double) {
         pixelSize = Self.pixelSize(forMeasuredTileSize: walker.measuredTileSize, scale: scale)
@@ -177,8 +190,21 @@ final class SessionCompanion {
 
     private func moveWindow(to anchor: CGPoint) {
         guard !isPeeking else { return } // the peek owns the window's position for its duration
-        let slot = SessionPalette.slotOffset(forSlot: slotIndex, spriteWidth: windowSize.width)
-        panel.setFrameOrigin(NSPoint(x: anchor.x - windowSize.width / 2 + slot, y: anchor.y))
+        panel.setFrameOrigin(NSPoint(x: clampedCenterX(forAnchorX: anchor.x) - windowSize.width / 2, y: anchor.y))
+    }
+
+    private func slottedCenterX(forAnchorX x: CGFloat) -> CGFloat {
+        x + SessionPalette.slotOffset(forSlot: slotIndex, spriteWidth: windowSize.width)
+    }
+
+    /// Later slots stand to the right of the icon, which near the Dock's
+    /// right end put the third or fourth companion past the screen edge.
+    private func clampedCenterX(forAnchorX x: CGFloat) -> CGFloat {
+        let center = slottedCenterX(forAnchorX: x)
+        let screens = NSScreen.screens.map(\.frame)
+        guard let screen = screens.first(where: { $0.minX <= x && x <= $0.maxX }) ?? screens.first else { return center }
+        let halfBody = CGFloat(MascotSprite.cols) * pixelSize / 2
+        return max(screen.minX + halfBody, min(center, screen.maxX - halfBody))
     }
 
     /// Briefly shows Clawd rising from the bottom edge of the screen while a

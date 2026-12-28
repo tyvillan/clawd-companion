@@ -109,6 +109,10 @@ final class StateFileWatcher {
         let target = rawTarget.flatMap { TargetApp(rawValue: $0) }
         let planning = obj["planning"] as? Bool ?? false
         let agents = obj["agents"] as? Int ?? 0
+        // The hook sets this when only the overlays changed (an agent started
+        // or finished while a prompt is still waiting): show it, but don't
+        // sound the same alert again.
+        let isQuiet = obj["quiet"] as? Bool ?? false
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -128,8 +132,8 @@ final class StateFileWatcher {
                 // Recorded last -- mood/targetApp/isPlanning are now
                 // consistent, so anything waiting on a distinct occurrence
                 // (see CompanionState.moodEventID) can safely read them the
-                // moment this fires. Skipped for a replayed stale state.
-                if !isReplay {
+                // moment this fires. Skipped for a replayed or quiet state.
+                if !isReplay, !isQuiet {
                     self.state.recordMoodEvent()
                 }
             }
